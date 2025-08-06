@@ -77,17 +77,24 @@ def check_api_health() -> bool:
         response = requests.get(URL_INSTRUMENTS, timeout=5); return response.status_code == 200 and "result" in response.json()
     except requests.exceptions.RequestException as e: logging.error(f"API Health Check Failed: {e}"); return False
 
-def enrich_instrument_data_with_tickers(instruments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def enrich_instrument_data_with_tickers(instruments: List[Dict[str, Any]], coin: str) -> List[Dict[str, Any]]:
     enriched_data = []
-    option_instruments = [instr for instr in instruments if instr.get('type', '').lower() == 'option']
+    option_instruments = [
+        instr for instr in instruments 
+        if instr.get('type', '').lower() == 'option' and instr.get('instrument_name', '').startswith(f"{coin}-")
+    ]
     total_options = len(option_instruments)
+    if total_options == 0:
+        st.warning(f"No option instruments found for {coin}.")
+        return []
+    
     progress_text = st.empty(); progress_bar = st.progress(0)
     for i, instr in enumerate(option_instruments):
-        progress_text.text(f"Enriching option {i+1}/{total_options} ({instr['instrument_name']})...")
+        progress_text.text(f"Fetching Ticker Data for {coin}: {i+1}/{total_options} ({instr['instrument_name']})...")
         ticker_data = fetch_ticker(instr['instrument_name'])
         if ticker_data: instr.update(ticker_data)
         enriched_data.append(instr); progress_bar.progress((i + 1) / total_options)
-    progress_text.text(f"Enrichment complete for {total_options} options.")
+    progress_text.text(f"Enrichment complete for {total_options} {coin} options.")
     return enriched_data
 
 # ==============================================================================
@@ -194,63 +201,48 @@ def cc_finder_calculate_macd_pandas(prices_arr, short_period=12, long_period=26,
 # ==============================================================================
 # VISUALIZATION FUNCTIONS
 # ==============================================================================
-# --- THIS IS THE FIX: ADD THE MISSING FUNCTIONS HERE ---
 def calculate_market_wide_delta_profile(analyzers: Dict[str, 'ExpiryVegaAnalyzer']) -> pd.DataFrame:
+    """Aggregates delta profiles from all expiries."""
     all_profiles = [analyzer.get_mm_delta_hedging_profile_df() for analyzer in analyzers.values()]
     valid_profiles = [df for df in all_profiles if not df.empty and 'spot_price_scenario' in df.columns]
     if not valid_profiles: return pd.DataFrame()
-    return pd.concat(valid_profiles).groupby('spot_price_scenario')['required_mm_hedge_btc'].sum().reset_index()
+    # The column name is now 'required_mm_hedge_coin'
+    return pd.concat(valid_profiles).groupby('spot_price_scenario')['required_mm_hedge_coin'].sum().reset_index()
 
-# ==============================================================================
-# --- REPLACE the plot_market_wide_delta_profile FUNCTION WITH THIS FINAL VERSION ---
-# ==============================================================================
-def plot_market_wide_delta_profile(df: pd.DataFrame, current_spot: float):
-    """
-    Plots the market-wide delta hedging profile using a sophisticated
-    three-color linear gradient for the area fill, consistent with per-expiry charts.
-    """
+def plot_market_wide_delta_profile(df: pd.DataFrame, current_spot: float, coin: str):
+    """Plots the market-wide delta hedging profile dynamically for the selected coin."""
     if df.empty:
         st.info("Market-Wide Delta Profile data not available.")
         return
 
-    st.markdown("#### Market-Wide MM Delta Hedging Profile - BTC")
+    st.markdown(f"#### Market-Wide MM Delta Hedging Profile - {coin}")
 
-    # The area chart now uses the custom linear gradient for a professional look
     gradient_area = alt.Chart(df).mark_area(
-        line={'color':'darkred', 'size': 2.5}, # Embed the line styling in the area mark
+        line={'color':'darkred', 'size': 2.5},
         opacity=0.7,
         color=alt.Gradient(
             gradient='linear',
-            stops=[
-                alt.GradientStop(color='lightcoral', offset=0),
-                alt.GradientStop(color='white', offset=0.5),
-                alt.GradientStop(color='lightseagreen', offset=1)
-            ],
+            stops=[alt.GradientStop(color='lightcoral', offset=0), alt.GradientStop(color='white', offset=0.5), alt.GradientStop(color='lightseagreen', offset=1)],
             x1=1, x2=1, y1=1, y2=0
         )
     ).encode(
         x=alt.X('spot_price_scenario:Q', title='Spot Price Scenario ($)', axis=alt.Axis(format='$,.0f', labelAngle=0)),
-        y=alt.Y('required_mm_hedge_btc:Q', title='Total MM Required Hedge (BTC)', axis=alt.Axis(format=",.1f")),
+        y=alt.Y('required_mm_hedge_coin:Q', title=f'Total MM Required Hedge ({coin})', axis=alt.Axis(format=",.1f")),
         tooltip=[
             alt.Tooltip('spot_price_scenario:Q', format='$,.0f', title='Spot Scenario'),
-            alt.Tooltip('required_mm_hedge_btc:Q', format='.2f', title='Total Hedge (BTC)')
+            alt.Tooltip('required_mm_hedge_coin:Q', format='.2f', title=f'Total Hedge ({coin})')
         ]
     )
 
-    # Vertical line for the current spot price
-    spot_rule = alt.Chart(pd.DataFrame({'spot': [current_spot]})).mark_rule(
-        color='blue',
-        strokeDash=[3, 3],
-        size=1.5
-    ).encode(x='spot:Q')
+    spot_rule = alt.Chart(pd.DataFrame({'spot': [current_spot]})).mark_rule(color='blue', strokeDash=[3, 3], size=1.5).encode(x='spot:Q')
 
-    # Combine charts and display with a title
     chart = (gradient_area + spot_rule).properties(
-        title="Market-Wide MM Delta Hedging Profile - BTC",
+        title=f"Market-Wide MM Delta Hedging Profile - {coin}",
         height=400
     ).interactive()
 
     st.altair_chart(chart, use_container_width=True, theme="streamlit")
+
 def plot_enhanced_compass(term_structure_df: pd.DataFrame):
     col1, col2 = st.columns([2, 1])
     with col1:
@@ -270,44 +262,32 @@ def plot_enhanced_compass(term_structure_df: pd.DataFrame):
         st.markdown("##### How to Read the Compass:")
         st.markdown("""- **Top-Right (High Vol, Bullish Skew):** Market expects high volatility with an upside bias. *Strategies: Buy Calls, Sell Put Spreads.*\n- **Top-Left (High Vol, Bearish Skew):** Market expects high volatility with a downside bias. *Strategies: Buy Puts, Sell Call Spreads.*\n- **Bottom-Left (Low Vol, Bearish Skew):** Market expects low volatility with a downside bias. *Strategies: Sell Straddles/Strangles, Covered Calls.*\n- **Bottom-Right (Low Vol, Bullish Skew):** Market expects low volatility with an upside bias. *Strategies: Sell Puts, Covered Calls.*""")
 
-# ==============================================================================
-# ==============================================================================
-# --- REPLACE the plot_expiry_analysis FUNCTION WITH THIS FINAL, COMPLETE VERSION ---
-# ==============================================================================
-# --- REPLACE the plot_expiry_analysis FUNCTION WITH THIS FINAL, CORRECTED VERSION ---
-# ==============================================================================
-def plot_expiry_analysis(df_analysis: pd.DataFrame, expiry_str: str, current_spot: Optional[float], historical_hv: Optional[float], market_exposure_data: Dict[str, Any], mm_delta_profile_df: pd.DataFrame, mm_vega_profile_df: pd.DataFrame):
-    """
-    Generates a comprehensive, tabbed dashboard for a single options expiry.
-    This version includes a vertical spot price line on ALL relevant charts for context.
-    """
+def plot_expiry_analysis(df_analysis: pd.DataFrame, expiry_str: str, current_spot: Optional[float], historical_hv: Optional[float], market_exposure_data: Dict[str, Any], mm_delta_profile_df: pd.DataFrame, mm_vega_profile_df: pd.DataFrame, coin: str):
+    """Generates a comprehensive, tabbed dashboard for a single options expiry."""
     if df_analysis.empty or current_spot is None:
         st.info(f"Not enough data to generate plots for {expiry_str}.")
         return
 
-    # --- 1. Top-Level Metrics Summary ---
     st.markdown(f"#### Market Exposure Summary for {expiry_str}")
     col1, col2, col3, col4 = st.columns(4)
     total_gex = market_exposure_data.get('total_gex_usd_per_1pct_spot_move')
-    net_mm_delta = market_exposure_data.get('total_net_mm_delta_hedge_btc')
+    net_mm_delta = market_exposure_data.get('total_net_mm_delta_hedge_coin')
     net_mm_theta = market_exposure_data.get('total_mm_theta_pnl_net_daily_usd')
-    total_vega = mm_vega_profile_df['total_mm_vega_btc_per_1pct_iv'].sum() if not mm_vega_profile_df.empty else None
+    total_vega = mm_vega_profile_df['total_mm_vega_coin_per_1pct_iv'].sum() if not mm_vega_profile_df.empty else None
 
     col1.metric("Total GEX (USD / 1% Spot Move)", f"${total_gex:,.0f}" if pd.notna(total_gex) else "N/A")
-    col2.metric("Net MM Delta Hedge (BTC)", f"{net_mm_delta:,.2f}" if pd.notna(net_mm_delta) else "N/A")
+    col2.metric(f"Net MM Delta Hedge ({coin})", f"{net_mm_delta:,.2f}" if pd.notna(net_mm_delta) else "N/A")
     col3.metric("Net MM Daily Theta (USD)", f"${net_mm_theta:,.0f}" if pd.notna(net_mm_theta) else "N/A")
-    col4.metric("Net MM Vega (BTC / 1% IV)", f"{total_vega:,.2f}" if pd.notna(total_vega) else "N/A")
+    col4.metric(f"Net MM Vega ({coin} / 1% IV)", f"{total_vega:,.2f}" if pd.notna(total_vega) else "N/A")
 
-    # --- 2. Tabbed Layout for Detailed Charts ---
     tab1, tab2, tab3 = st.tabs(["💵 MM Hedging & Exposure", "📈 Volatility & Value Analysis", "📉 Greeks"])
 
-    # --- TAB 1: MM HEDGING & EXPOSURE (Unchanged) ---
     with tab1:
-        # ... (This tab's code is correct and remains the same)
         charts_to_display = []
         if not mm_delta_profile_df.empty:
-            plot_df = mm_delta_profile_df.copy(); plot_df['required_mm_hedge_usd'] = plot_df['required_mm_hedge_btc'] * plot_df['spot_price_scenario']
-            gradient_area = alt.Chart(plot_df).mark_area(line={'color':'darkred', 'size': 2.0}, opacity=0.7, color=alt.Gradient(gradient='linear', stops=[alt.GradientStop(color='lightcoral', offset=0), alt.GradientStop(color='white', offset=0.5), alt.GradientStop(color='lightseagreen', offset=1)], x1=1, x2=1, y1=1, y2=0)).encode(x=alt.X('spot_price_scenario:Q', title='Spot Price Scenario ($)', axis=alt.Axis(format='$,.0f')), y=alt.Y('required_mm_hedge_usd:Q', title='Required MM Hedge (USD)', axis=alt.Axis(format="$,.0f")), tooltip=[alt.Tooltip('spot_price_scenario:Q', format='$,.0f', title='Spot'), alt.Tooltip('required_mm_hedge_usd:Q', format='$,.0f', title='Hedge (USD)'), alt.Tooltip('required_mm_hedge_btc:Q', format='.4f', title='Hedge (BTC)')])
+            plot_df = mm_delta_profile_df.copy()
+            plot_df['required_mm_hedge_usd'] = plot_df['required_mm_hedge_coin'] * plot_df['spot_price_scenario']
+            gradient_area = alt.Chart(plot_df).mark_area(line={'color':'darkred', 'size': 2.0}, opacity=0.7, color=alt.Gradient(gradient='linear', stops=[alt.GradientStop(color='lightcoral', offset=0), alt.GradientStop(color='white', offset=0.5), alt.GradientStop(color='lightseagreen', offset=1)], x1=1, x2=1, y1=1, y2=0)).encode(x=alt.X('spot_price_scenario:Q', title='Spot Price Scenario ($)', axis=alt.Axis(format='$,.0f')), y=alt.Y('required_mm_hedge_usd:Q', title='Required MM Hedge (USD)', axis=alt.Axis(format="$,.0f")), tooltip=[alt.Tooltip('spot_price_scenario:Q', format='$,.0f', title='Spot'), alt.Tooltip('required_mm_hedge_usd:Q', format='$,.0f', title='Hedge (USD)'), alt.Tooltip('required_mm_hedge_coin:Q', format='.4f', title=f'Hedge ({coin})')])
             spot_rule_delta = alt.Chart(pd.DataFrame({'spot': [current_spot]})).mark_rule(color='red', strokeDash=[3,3]).encode(x='spot:Q')
             charts_to_display.append((gradient_area + spot_rule_delta).properties(title={"text": ["MM Delta Hedging Profile (per-expiry)"], "anchor": "start"}).interactive())
         gex_df = market_exposure_data.get('gex_profile_df')
@@ -321,10 +301,8 @@ def plot_expiry_analysis(df_analysis: pd.DataFrame, expiry_str: str, current_spo
             for i, chart in enumerate(charts_to_display):
                 with cols[i]: st.altair_chart(chart, use_container_width=True, theme="streamlit")
 
-    # --- TAB 2: VOLATILITY & VALUE ANALYSIS ---
     with tab2:
         spot_rule = alt.Chart(pd.DataFrame({'spot': [current_spot]})).mark_rule(color='blue', strokeDash=[3, 3], size=1.5).encode(x='spot:Q')
-        
         charts_made = 0
         if 'vrp' in df_analysis.columns and df_analysis['vrp'].notna().any():
             st.markdown("##### Volatility Risk Premium (VRP = IV - HV)")
@@ -335,21 +313,17 @@ def plot_expiry_analysis(df_analysis: pd.DataFrame, expiry_str: str, current_spo
         if 'svi_mispricing_raw' in df_analysis.columns and df_analysis['svi_mispricing_raw'].notna().any():
             st.markdown("##### SVI Raw & Dollar Mispricing")
             misprice_raw_chart = alt.Chart(df_analysis).mark_bar().encode(x=alt.X('strike:Q', title="Strike", axis=alt.Axis(format='$,.0f')), y=alt.Y('svi_mispricing_raw:Q', title="SVI Raw Misprice (Vol %)", axis=alt.Axis(format='.1%')), color=alt.condition(alt.datum.svi_mispricing_raw > 0, alt.value('lightgreen'), alt.value('salmon')), tooltip=['strike:Q', alt.Tooltip('svi_mispricing_raw:Q', format='.2%')]).properties(title="SVI Raw Mispricing (Market IV vs Model IV)")
-            # --- FIX: ADD SPOT RULE TO SVI CHARTS ---
             st.altair_chart((misprice_raw_chart + spot_rule).interactive(), use_container_width=True, theme="streamlit")
             
             if 'svi_mispricing_dollar' in df_analysis.columns and df_analysis['svi_mispricing_dollar'].notna().any():
                 misprice_dollar_chart = alt.Chart(df_analysis).mark_bar().encode(x=alt.X('strike:Q', title="Strike", axis=alt.Axis(format='$,.0f')), y=alt.Y('svi_mispricing_dollar:Q', title="SVI Dollar Misprice ($)", axis=alt.Axis(format='$,.2f')), color=alt.condition(alt.datum.svi_mispricing_dollar > 0, alt.value('green'), alt.value('red')), tooltip=['strike:Q', alt.Tooltip('svi_mispricing_dollar:Q', format='$,.2f')]).properties(title="SVI Dollar Mispricing (Misprice x Vega)")
                 st.altair_chart((misprice_dollar_chart + spot_rule).interactive(), use_container_width=True, theme="streamlit")
-            # --- END OF FIX ---
             charts_made += 1
             
         if charts_made == 0:
             st.info("No Volatility or Value analysis data available for this expiry.")
 
-    # --- TAB 3: GREEKS (Unchanged) ---
     with tab3:
-        # ... (This tab's code is correct and remains the same)
         c1_t3, c2_t3 = st.columns(2); charts_in_c1 = 0; charts_in_c2 = 0
         with c1_t3:
             if df_analysis['iv_api'].notna().any():
@@ -364,12 +338,12 @@ def plot_expiry_analysis(df_analysis: pd.DataFrame, expiry_str: str, current_spo
                 st.altair_chart((final_chart + spot_rule_smile).interactive(), use_container_width=True, theme="streamlit"); charts_in_c1 += 1
             if not mm_vega_profile_df.empty:
                 st.markdown("##### MM Vega Profile")
-                vega_chart = alt.Chart(mm_vega_profile_df).mark_bar(color='teal').encode(x=alt.X('strike:Q', title='Strike', axis=alt.Axis(format='$,.0f')), y=alt.Y('total_mm_vega_btc_per_1pct_iv:Q', title='MM Vega Exposure (BTC)'), tooltip=['strike:Q', 'total_mm_vega_btc_per_1pct_iv:Q']).properties(title="Vega Exposure by Strike")
+                vega_chart = alt.Chart(mm_vega_profile_df).mark_bar(color='teal').encode(x=alt.X('strike:Q', title='Strike', axis=alt.Axis(format='$,.0f')), y=alt.Y('total_mm_vega_coin_per_1pct_iv:Q', title=f'MM Vega Exposure ({coin})'), tooltip=['strike:Q', 'total_mm_vega_coin_per_1pct_iv:Q']).properties(title="Vega Exposure by Strike")
                 st.altair_chart(vega_chart.interactive(), use_container_width=True, theme="streamlit"); charts_in_c1 += 1
         with c2_t3:
             if 'time_value' in df_analysis.columns and df_analysis['time_value'].notna().any():
                 st.markdown("##### Time Value vs. Moneyness")
-                time_value_chart = alt.Chart(df_analysis).mark_line().encode(x=alt.X('moneyness:Q', title="Moneyness (Strike / Spot)", axis=alt.Axis(format='.2f')), y=alt.Y('time_value:Q', title="Time Value (in BTC)"), color='option_type:N', tooltip=['strike:Q', 'time_value:Q', 'moneyness:Q']).properties(title="Time Value Curve")
+                time_value_chart = alt.Chart(df_analysis).mark_line().encode(x=alt.X('moneyness:Q', title="Moneyness (Strike / Spot)", axis=alt.Axis(format='.2f')), y=alt.Y('time_value:Q', title=f"Time Value (in {coin})"), color='option_type:N', tooltip=['strike:Q', 'time_value:Q', 'moneyness:Q']).properties(title="Time Value Curve")
                 st.altair_chart(time_value_chart.interactive(), use_container_width=True, theme="streamlit"); charts_in_c2 += 1
             theta_df = market_exposure_data.get('theta_profile_df')
             if theta_df is not None and not theta_df.empty:
@@ -378,8 +352,8 @@ def plot_expiry_analysis(df_analysis: pd.DataFrame, expiry_str: str, current_spo
                 theta_chart = alt.Chart(theta_df_melted).mark_bar().encode(x=alt.X('strike:Q', title='Strike', axis=alt.Axis(format='$,.0f')), y=alt.Y('sum(theta_pnl_usd):Q', title='MM Daily Theta P&L (USD)'), color=alt.Color('source:N', scale=alt.Scale(domain=['mm_theta_pnl_calls_strike', 'mm_theta_pnl_puts_strike'], range=['#1f77b4', '#ff7f0e']), legend=alt.Legend(title="Source")), tooltip=['strike:Q', 'sum(theta_pnl_usd):Q']).properties(title="Theta P&L by Strike")
                 st.altair_chart(theta_chart.interactive(), use_container_width=True, theme="streamlit"); charts_in_c2 += 1
         if charts_in_c1 == 0 and charts_in_c2 == 0: st.info("No Greek data available for this expiry.")
+
 class ExpiryVegaAnalyzer:
-    # ... (The entire ExpiryVegaAnalyzer class is correct from the last version and can be pasted here)
     def __init__(self, coin: str, expiry_date_str: str, perpetual_instrument_name: str, prefetched_spot_price: Optional[float] = None, global_hv: Optional[float] = None, latest_rsi_daily: float = 50.0, latest_rsi_hourly: float = 50.0, mm_delta_spot_range_pct: float = 0.10, mm_delta_spot_steps: int = 21):
         self.coin = coin.upper(); self.expiry_str_url = expiry_date_str; self.perpetual_instrument_name = perpetual_instrument_name
         try: self.expiry_datetime_obj: dt.datetime = dt.datetime.strptime(expiry_date_str, "%d%b%y").replace(hour=8, minute=0, tzinfo=dt.timezone.utc)
@@ -429,7 +403,6 @@ class ExpiryVegaAnalyzer:
         else: logging.warning(f"SVI optimization failed for {self.expiry_str_url}: {result.message}")
         return df
     def run_analysis(self, instrument_names: List[str]):
-        # ... (This method is unchanged)
         logging.info(f"--- Starting Analysis for Expiry: {self.expiry_str_url} ---")
         now_utc = dt.datetime.now(dt.timezone.utc); self.current_ttm = max(1e-9, (self.expiry_datetime_obj - now_utc).total_seconds() / (365.0 * 24 * 3600.0))
         if self.current_spot_price is None:
@@ -458,7 +431,6 @@ class ExpiryVegaAnalyzer:
         self._calculate_smile_parameters(); self._calculate_market_exposure_metrics(); self._calculate_mm_delta_hedging_profile(); self._calculate_mm_vega_profile()
         logging.info(f"--- Finished Analysis for Expiry: {self.expiry_str_url} ---")
     def _get_option_by_delta(self, target_delta: float, option_type: str) -> Optional[Dict[str, Any]]:
-        # ... (This method is unchanged)
         if self.analysis_results_df.empty or 'delta_bs' not in self.analysis_results_df.columns: return None
         relevant_options = self.analysis_results_df[(self.analysis_results_df['option_type'] == option_type.upper()) & self.analysis_results_df['delta_bs'].notna()].copy()
         if relevant_options.empty: return None
@@ -466,7 +438,6 @@ class ExpiryVegaAnalyzer:
         try: return relevant_options.loc[relevant_options['delta_diff'].idxmin()].to_dict()
         except Exception: return None
     def _calculate_smile_parameters(self) -> None:
-        # ... (This method is unchanged)
         df = self.analysis_results_df; defaults = {"atm_iv": None, "iv_25d_call": None, "iv_25d_put": None, "skew_rr_vol_diff": None}; self.smile_parameters = defaults.copy()
         if df.empty or self.current_spot_price is None or self.current_ttm is None: return
         atm_iv = None
@@ -483,17 +454,16 @@ class ExpiryVegaAnalyzer:
         self.smile_parameters.update({"iv_25d_call": iv_c25, "iv_25d_put": iv_p25})
         if iv_c25 and iv_p25: self.smile_parameters["skew_rr_vol_diff"] = iv_c25 - iv_p25
     def _calculate_market_exposure_metrics(self):
-        # ... (This method is unchanged)
-        self.market_exposure_metrics = { "total_net_mm_delta_hedge_btc": None, "total_gex_usd_per_1pct_spot_move": None, "gex_profile_df": pd.DataFrame(), "total_mm_theta_pnl_net_daily_usd": 0.0, "theta_profile_df": pd.DataFrame()}
+        self.market_exposure_metrics = { "total_net_mm_delta_hedge_coin": None, "total_gex_usd_per_1pct_spot_move": None, "gex_profile_df": pd.DataFrame(), "total_mm_theta_pnl_net_daily_usd": 0.0, "theta_profile_df": pd.DataFrame()}
         if self.analysis_results_df.empty or self.current_spot_price is None or self.current_spot_price <= 0: return
         df = self.analysis_results_df.copy(); valid_rows_mask = (df['open_interest'].notna() & (df['open_interest'] > 0) & df['gamma_bs'].notna() & df['delta_bs'].notna() & df['theta_bs_daily_usd'].notna())
         if not valid_rows_mask.any(): return
         df.loc[valid_rows_mask, 'gex_option_usd'] = df.loc[valid_rows_mask, 'gamma_bs'] * df.loc[valid_rows_mask, 'open_interest'] * (self.current_spot_price**2) * 0.01
-        df.loc[valid_rows_mask, 'mm_hedge_delta_btc'] = -1 * df.loc[valid_rows_mask, 'delta_bs'] * df.loc[valid_rows_mask, 'open_interest']
+        df.loc[valid_rows_mask, 'mm_hedge_delta_coin'] = -1 * df.loc[valid_rows_mask, 'delta_bs'] * df.loc[valid_rows_mask, 'open_interest']
         df.loc[valid_rows_mask, 'mm_daily_theta_pnl_oi_weighted'] = -1 * df.loc[valid_rows_mask, 'theta_bs_daily_usd'] * df.loc[valid_rows_mask, 'open_interest']
-        df_calc = df.dropna(subset=['gex_option_usd', 'mm_hedge_delta_btc', 'mm_daily_theta_pnl_oi_weighted'])
+        df_calc = df.dropna(subset=['gex_option_usd', 'mm_hedge_delta_coin', 'mm_daily_theta_pnl_oi_weighted'])
         if df_calc.empty: return
-        self.market_exposure_metrics['total_gex_usd_per_1pct_spot_move'] = df_calc['gex_option_usd'].sum(); self.market_exposure_metrics['total_net_mm_delta_hedge_btc'] = df_calc['mm_hedge_delta_btc'].sum()
+        self.market_exposure_metrics['total_gex_usd_per_1pct_spot_move'] = df_calc['gex_option_usd'].sum(); self.market_exposure_metrics['total_net_mm_delta_hedge_coin'] = df_calc['mm_hedge_delta_coin'].sum()
         self.market_exposure_metrics['total_mm_theta_pnl_net_daily_usd'] = df_calc['mm_daily_theta_pnl_oi_weighted'].sum()
         self.market_exposure_metrics['gex_profile_df'] = df_calc.groupby('strike')['gex_option_usd'].sum().reset_index().rename(columns={'gex_option_usd': 'gex_usd_per_1pct_spot_move'})
         theta_df = df_calc.groupby(['strike', 'option_type'])['mm_daily_theta_pnl_oi_weighted'].sum().unstack(fill_value=0).reset_index().rename(columns={'C': 'mm_theta_pnl_calls_strike', 'P': 'mm_theta_pnl_puts_strike'})
@@ -501,22 +471,20 @@ class ExpiryVegaAnalyzer:
         if 'mm_theta_pnl_puts_strike' not in theta_df.columns: theta_df['mm_theta_pnl_puts_strike'] = 0
         self.market_exposure_metrics['theta_profile_df'] = theta_df
     def _calculate_mm_delta_hedging_profile(self):
-        # ... (This method is unchanged)
         if self.analysis_results_df.empty or self.current_spot_price is None or self.current_ttm is None: return
         df = self.analysis_results_df.dropna(subset=['strike', 'option_type', 'open_interest', 'iv_api']); df = df[df['open_interest'] > 0]
         if df.empty: return
         spot_scenarios = np.linspace(self.current_spot_price * (1 - self.mm_delta_spot_range_pct), self.current_spot_price * (1 + self.mm_delta_spot_range_pct), self.mm_delta_spot_steps); profile_data = []
         for spot in spot_scenarios:
             total_delta = sum(-greeks[0] * row['open_interest'] for _, row in df.iterrows() if (greeks := self._calculate_bs_greeks(spot, row['strike'], self.current_ttm, self.risk_free_rate, row['iv_api'], row['option_type']))[0] is not None)
-            profile_data.append({"spot_price_scenario": spot, "required_mm_hedge_btc": total_delta})
-        if profile_data: profile_df = pd.DataFrame(profile_data); profile_df['adjustment_abs'] = profile_df['required_mm_hedge_btc'].diff().abs(); self.mm_delta_hedging_profile_df = profile_df
+            profile_data.append({"spot_price_scenario": spot, "required_mm_hedge_coin": total_delta})
+        if profile_data: profile_df = pd.DataFrame(profile_data); profile_df['adjustment_abs'] = profile_df['required_mm_hedge_coin'].diff().abs(); self.mm_delta_hedging_profile_df = profile_df
     def _calculate_mm_vega_profile(self):
-        # ... (This method is unchanged)
         if self.analysis_results_df.empty: return
         df = self.analysis_results_df.dropna(subset=['strike', 'open_interest', 'vega_bs_api_iv']); df = df[df['open_interest'] > 0]
         if df.empty: return
         df['mm_option_vega_exposure'] = -1 * df['vega_bs_api_iv'] * df['open_interest']
-        self.mm_vega_profile_df = df.groupby('strike')['mm_option_vega_exposure'].sum().reset_index().rename(columns={'mm_option_vega_exposure': 'total_mm_vega_btc_per_1pct_iv'})
+        self.mm_vega_profile_df = df.groupby('strike')['mm_option_vega_exposure'].sum().reset_index().rename(columns={'mm_option_vega_exposure': 'total_mm_vega_coin_per_1pct_iv'})
     def get_analysis_df(self): return self.analysis_results_df.copy()
     def get_smile_parameters(self): return self.smile_parameters.copy()
     def get_market_exposure_metrics(self): return copy.deepcopy(self.market_exposure_metrics)
@@ -527,7 +495,15 @@ class ExpiryVegaAnalyzer:
 # MAIN EXECUTION BLOCK
 # ==============================================================================
 if __name__ == "__main__":
-    COIN = "BTC"
+    st.sidebar.title("Configuration")
+    selected_coin = st.sidebar.radio(
+        "Select Asset",
+        ("BTC", "ETH"),
+        horizontal=True,
+        key='coin_select'
+    )
+    
+    COIN = selected_coin
     TARGET_PERPETUAL = f"{COIN}-PERPETUAL"
 
     st.title(f"📈 Options Market Analysis: {COIN}")
@@ -538,12 +514,18 @@ if __name__ == "__main__":
     with st.spinner("Fetching and enriching all market data..."):
         all_instruments_data_raw = fetch_instruments()
         if not all_instruments_data_raw: st.error("Failed to fetch instrument list."); st.stop()
-        all_instruments_data = enrich_instrument_data_with_tickers(all_instruments_data_raw)
+        
+        all_instruments_data = enrich_instrument_data_with_tickers(all_instruments_data_raw, COIN)
+        if not all_instruments_data:
+            st.error(f"Could not retrieve any option data for {COIN}. The application cannot proceed.")
+            st.stop()
+
         all_expiries = get_all_future_expiries_from_data(COIN, all_instruments_data)
         if not all_expiries: st.error(f"No future expiries found for {COIN}."); st.stop()
+        
         ticker_perp = fetch_ticker(TARGET_PERPETUAL)
         current_spot_price = float(ticker_perp["mark_price"]) if ticker_perp and ticker_perp.get("mark_price") else None
-        if current_spot_price is None: st.error("Could not determine spot price."); st.stop()
+        if current_spot_price is None: st.error(f"Could not determine spot price for {COIN}."); st.stop()
         
         daily_hist_df = fetch_historical_data(f"{COIN}/USD", days_lookback=365, timeframe='1d')
         hourly_hist_df = fetch_historical_data(f"{COIN}/USD", days_lookback=30, timeframe='1h')
@@ -557,13 +539,13 @@ if __name__ == "__main__":
     latest_rsi_14h = hourly_hist_df['rsi_14h'].iloc[-1] if not hourly_hist_df.empty and 'rsi_14h' in hourly_hist_df.columns and not hourly_hist_df['rsi_14h'].isna().all() else 50.0
     latest_rsi_24h = hourly_hist_df['rsi_24h'].iloc[-1] if not hourly_hist_df.empty and 'rsi_24h' in hourly_hist_df.columns and not hourly_hist_df['rsi_24h'].isna().all() else 50.0
 
-    st.sidebar.metric(label=f"Current Spot Price", value=f"${current_spot_price:,.2f}")
+    st.sidebar.metric(label=f"Current {COIN} Spot Price", value=f"${current_spot_price:,.2f}")
     st.sidebar.metric(label=f"30-Day Hist. Volatility", value=f"{historical_hv:.2%}" if historical_hv else "N/A")
     st.sidebar.metric(label="RSI (14-Days)", value=f"{latest_rsi_24h:.1f}")
     st.sidebar.metric(label="RSI (14-Hour)", value=f"{latest_rsi_14h:.1f}")
 
     analyzers = {}
-    with st.spinner("Analyzing all expiries with RSI-conditioned model..."):
+    with st.spinner(f"Analyzing all {COIN} expiries with RSI-conditioned model..."):
         for expiry_str in all_expiries:
             instrument_names = [instr['instrument_name'] for instr in all_instruments_data if instr.get('instrument_name', '').startswith(f"{COIN}-{expiry_str}-")]
             if instrument_names:
@@ -571,28 +553,28 @@ if __name__ == "__main__":
                 analyzer.run_analysis(instrument_names); analyzers[expiry_str] = analyzer
 
     st.header("Aggregated Market Positioning (All Expiries)")
-    st.info("""
+    st.info(f"""
     Based on the "Short is Long" concept from SqueezeMetrics, these charts show the **inverse** of the public's positioning.
-    - **MM Delta Hedge:** When Market Makers are net short (positive hedge value), it implies the public is net long calls/short puts (Bullish).
+    - **MM Delta Hedge:** When Market Makers are net short (positive hedge value), it implies the public is net long calls/short puts (Bullish). A positive value means MMs need to buy {COIN} to hedge.
     - **MM Vega Exposure:** Shows strikes where MMs (and thus the market) are most sensitive to changes in Implied Volatility.
     """)
     
     col1_agg, col2_agg = st.columns(2)
     with col1_agg:
         market_wide_delta_df = calculate_market_wide_delta_profile(analyzers)
-        plot_market_wide_delta_profile(market_wide_delta_df, current_spot_price)
+        plot_market_wide_delta_profile(market_wide_delta_df, current_spot_price, COIN)
 
     with col2_agg:
         all_mm_vega_profiles_dfs = [analyzer.get_mm_vega_profile_df() for analyzer in analyzers.values() if not analyzer.get_mm_vega_profile_df().empty]
         if all_mm_vega_profiles_dfs:
             market_wide_mm_vega_profile_concat_df = pd.concat(all_mm_vega_profiles_dfs, ignore_index=True)
-            market_wide_mm_vega_aggregated_plot_df = market_wide_mm_vega_profile_concat_df.groupby('strike')['total_mm_vega_btc_per_1pct_iv'].sum().reset_index()
+            market_wide_mm_vega_aggregated_plot_df = market_wide_mm_vega_profile_concat_df.groupby('strike')['total_mm_vega_coin_per_1pct_iv'].sum().reset_index()
             
-            st.markdown("#### Market-Wide MM Vega Exposure")
+            st.markdown(f"#### Market-Wide MM Vega Exposure - {COIN}")
             vega_agg_chart = alt.Chart(market_wide_mm_vega_aggregated_plot_df).mark_bar(color='steelblue').encode(
                 x=alt.X('strike:Q', title="Strike ($)", axis=alt.Axis(format='$,.0f')),
-                y=alt.Y('total_mm_vega_btc_per_1pct_iv:Q', title="Total MM Vega (BTC / 1% IV)"),
-                tooltip=['strike:Q', 'total_mm_vega_btc_per_1pct_iv:Q']
+                y=alt.Y('total_mm_vega_coin_per_1pct_iv:Q', title=f"Total MM Vega ({COIN} / 1% IV)"),
+                tooltip=['strike:Q', 'total_mm_vega_coin_per_1pct_iv:Q']
             ).properties(height=400, title=f"Aggregated MM Vega Profile - {COIN}").interactive()
             st.altair_chart(vega_agg_chart, use_container_width=True, theme="streamlit")
         else:
@@ -609,7 +591,7 @@ if __name__ == "__main__":
             analyzer = analyzers[expiry_str]
             if not analyzer.get_analysis_df().empty:
                 with st.expander(f"▶️ Analysis for Expiry: {expiry_str}", expanded=(analysis_displayed_count == 0)):
-                    plot_expiry_analysis(df_analysis=analyzer.get_analysis_df(), expiry_str=expiry_str, current_spot=analyzer.current_spot_price, historical_hv=historical_hv, market_exposure_data=analyzer.get_market_exposure_metrics(), mm_delta_profile_df=analyzer.get_mm_delta_hedging_profile_df(), mm_vega_profile_df=analyzer.get_mm_vega_profile_df())
+                    plot_expiry_analysis(df_analysis=analyzer.get_analysis_df(), expiry_str=expiry_str, current_spot=analyzer.current_spot_price, historical_hv=historical_hv, market_exposure_data=analyzer.get_market_exposure_metrics(), mm_delta_profile_df=analyzer.get_mm_delta_hedging_profile_df(), mm_vega_profile_df=analyzer.get_mm_vega_profile_df(), coin=COIN)
                 analysis_displayed_count += 1
     if analysis_displayed_count == 0: st.warning("No expiries with sufficient data were found to generate an analysis.")
 
@@ -677,12 +659,27 @@ IV Rank (vs 30d): {f'{iv_rank:.2%}' if iv_rank is not None else 'Not calculable'
                 top_cc = cc_candidates.sort_values('score', ascending=False).head(CC_FINDER_TOP_N_OPTIONS)
                 if not top_cc.empty:
                     st.markdown("**Top Covered Call Candidates**")
-                    top_cc['DTE'] = top_cc['T_years'] * 365; top_cc['Prem(Coin)'] = top_cc['mark_price']; top_cc['Theta(Opt)'] = top_cc['theta_bs_daily_usd']
-                    top_cc['P(ITM)'] = top_cc['delta_bs']; top_cc['AnnYield%'] = (top_cc['Prem(Coin)'] / 1.0) * (365 / top_cc['DTE']) * 100
+                    
+                    prem_col_name = f'Prem({COIN})'
+                    theta_col_name = 'Theta(USD)'
+                    top_cc['DTE'] = top_cc['T_years'] * 365
+                    top_cc[prem_col_name] = top_cc['mark_price']
+                    top_cc[theta_col_name] = top_cc['theta_bs_daily_usd']
+                    top_cc['P(ITM)'] = top_cc['delta_bs']
+                    top_cc['AnnYield%'] = (top_cc[prem_col_name] / 1.0) * (365 / top_cc['DTE']) * 100
                     top_cc['Cushion%'] = (top_cc['strike'] - current_spot_price) / current_spot_price * 100
-                    display_df = top_cc[['instrument_name', 'strike', 'DTE', 'Prem(Coin)', 'iv_api', 'delta_bs', 'Theta(Opt)', 'P(ITM)', 'AnnYield%', 'Cushion%', 'open_interest', 'score']]
-                    st.dataframe(display_df.style.format({'strike': '{:,.0f}', 'DTE': '{:.1f}', 'Prem(Coin)': '{:.6f}', 'iv_api': '{:.1%}', 'delta_bs': '{:.3f}', 'Theta(Opt)': '{:,.2f}', 'P(ITM)': '{:.3f}', 'AnnYield%': '{:,.2f}', 'Cushion%': '{:.2f}', 'open_interest': '{:.0f}', 'score': '{:,.2f}'}).background_gradient(subset=['score'], cmap='Greens'))
+                    
+                    display_cols = ['instrument_name', 'strike', 'DTE', prem_col_name, 'iv_api', 'delta_bs', theta_col_name, 'P(ITM)', 'AnnYield%', 'Cushion%', 'open_interest', 'score']
+                    display_df = top_cc[display_cols]
+                    
+                    format_dict = {
+                        'strike': '{:,.0f}', 'DTE': '{:.1f}', prem_col_name: '{:.6f}', 
+                        'iv_api': '{:.1%}', 'delta_bs': '{:.3f}', theta_col_name: '{:,.2f}', 
+                        'P(ITM)': '{:.3f}', 'AnnYield%': '{:,.2f}', 'Cushion%': '{:.2f}', 
+                        'open_interest': '{:.0f}', 'score': '{:,.2f}'
+                    }
+                    st.dataframe(display_df.style.format(format_dict).background_gradient(subset=['score'], cmap='Greens'))
                 else: st.warning("No covered call candidates met the scoring criteria.")
-            else: st.warning("No OTM calls found to analyze for covered calls.")
+            else: st.warning(f"No OTM calls found to analyze for covered calls on {COIN}.")
 
     logging.info("--- Script Finished ---")
