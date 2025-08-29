@@ -498,7 +498,7 @@ if __name__ == "__main__":
     st.sidebar.title("Configuration")
     selected_coin = st.sidebar.radio(
         "Select Asset",
-        ("BTC","ETH"),
+        ("BTC", "ETH"),
         horizontal=True,
         key='coin_select'
     )
