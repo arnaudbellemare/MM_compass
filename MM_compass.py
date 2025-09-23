@@ -98,11 +98,21 @@ def fetch_historical_data(symbol_pair: str, exchange_id: str = 'kraken', days_lo
     try:
         exchange_class = getattr(ccxt, exchange_id); exchange = exchange_class()
         if not exchange.has['fetchOHLCV']: return pd.DataFrame()
+        
+        # Convert symbol format for Deribit
+        if exchange_id == 'deribit' and '/' in symbol_pair:
+            # Convert BTC/USD to BTC-PERPETUAL for Deribit
+            base = symbol_pair.split('/')[0]
+            symbol_pair = f"{base}-PERPETUAL"
+        
         since = exchange.parse8601((datetime.now(timezone.utc) - timedelta(days=days_lookback)).isoformat())
         limit = days_lookback + 5 if timeframe == '1d' else (days_lookback * 24) + 5
         ohlcv = exchange.fetch_ohlcv(symbol_pair, timeframe=timeframe, since=since, limit=limit)
         if not ohlcv: return pd.DataFrame()
-        df = pd.DataFrame(ohlcv, columns=['date_time', 'open', 'high', 'low', 'mark_price_close', 'volume'])
+        
+        # Use standard OHLCV column names and rename close to mark_price_close for consistency
+        df = pd.DataFrame(ohlcv, columns=['date_time', 'open', 'high', 'low', 'close', 'volume'])
+        df = df.rename(columns={'close': 'mark_price_close'})
         df['date_time'] = pd.to_datetime(df['date_time'], unit='ms', utc=True)
         return df
     except Exception as e: logging.error(f"CCXT fetch failed for {symbol_pair} on {exchange_id}: {e}"); return pd.DataFrame()
