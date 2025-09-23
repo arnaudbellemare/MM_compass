@@ -24,10 +24,7 @@ st.set_page_config(layout="wide", page_title="Crypto Options Dashboard", page_ic
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(filename)s:%(lineno)d - %(message)s", handlers=[logging.StreamHandler()])
 RISK_FREE_RATE_GLOBAL = 0.05
 for lib in ["requests", "urllib3", "matplotlib"]: logging.getLogger(lib).setLevel(logging.WARNING)
-BASE_URL = "https://thalex.com/api/v2/public"
-INSTRUMENTS_ENDPOINT = "instruments"; URL_INSTRUMENTS = f"{BASE_URL}/{INSTRUMENTS_ENDPOINT}"
-TICKER_ENDPOINT = "ticker"; URL_TICKER = f"{BASE_URL}/{TICKER_ENDPOINT}"
-REQUEST_TIMEOUT = 15; API_DELAY_TICKER = 0.4
+API_DELAY_TICKER = 0.4  # Keep delay for rate limiting
 CC_FINDER_TOP_N_OPTIONS = 10
 
 # ==============================================================================
@@ -49,14 +46,52 @@ def with_retries(max_retries: int = 3, initial_delay: float = 1.0, backoff_facto
 @st.cache_data(ttl=600)
 @with_retries()
 def fetch_instruments() -> List[Dict[str, Any]]:
-    response = requests.get(URL_INSTRUMENTS, timeout=REQUEST_TIMEOUT); response.raise_for_status()
-    return response.json().get("result", [])
+    try:
+        exchange = ccxt.deribit()
+        markets = exchange.fetch_markets()
+        # Filter for options only and convert to the expected format
+        option_instruments = []
+        for market in markets:
+            if market.get('type') == 'option':
+                # Convert Deribit market format to expected format
+                instrument = {
+                    'instrument_name': market['id'],
+                    'type': market.get('type', 'option'),
+                    'base': market.get('base'),
+                    'quote': market.get('quote'),
+                    'strike': market.get('strike'),
+                    'expiry': market.get('expiry'),
+                    'option_type': market.get('optionType'),  # Deribit uses 'optionType' not 'option_type'
+                    'active': market.get('active', True)
+                }
+                option_instruments.append(instrument)
+        return option_instruments
+    except Exception as e:
+        logging.error(f"Failed to fetch instruments from Deribit: {e}")
+        return []
 
 @st.cache_data(ttl=5)
 @with_retries()
 def fetch_ticker(instr_name: str) -> Optional[dict]:
-    response = requests.get(URL_TICKER, params={"instrument_name": instr_name}, timeout=REQUEST_TIMEOUT); response.raise_for_status()
-    return response.json().get("result", {})
+    try:
+        exchange = ccxt.deribit()
+        ticker = exchange.fetch_ticker(instr_name)
+        # Convert CCXT ticker format to expected format
+        info = ticker.get('info', {})
+        result = {
+            'mark_price': info.get('mark_price') or ticker.get('last') or ticker.get('bid') or ticker.get('ask'),
+            'iv': info.get('mark_iv'),  # Deribit provides implied volatility in info
+            'open_interest': info.get('open_interest'),
+            'volume': ticker.get('baseVolume'),
+            'bid': info.get('best_bid_price') or ticker.get('bid'),
+            'ask': info.get('best_ask_price') or ticker.get('ask'),
+            'last': info.get('last_price') or ticker.get('last'),
+            'timestamp': ticker.get('timestamp')
+        }
+        return result
+    except Exception as e:
+        logging.error(f"Failed to fetch ticker for {instr_name} from Deribit: {e}")
+        return None
 
 @st.cache_data(ttl=600)
 def fetch_historical_data(symbol_pair: str, exchange_id: str = 'kraken', days_lookback: int = 365, timeframe='1d') -> pd.DataFrame:
@@ -74,8 +109,13 @@ def fetch_historical_data(symbol_pair: str, exchange_id: str = 'kraken', days_lo
 
 def check_api_health() -> bool:
     try:
-        response = requests.get(URL_INSTRUMENTS, timeout=5); return response.status_code == 200 and "result" in response.json()
-    except requests.exceptions.RequestException as e: logging.error(f"API Health Check Failed: {e}"); return False
+        exchange = ccxt.deribit()
+        # Test by trying to fetch markets
+        markets = exchange.fetch_markets()
+        return len(markets) > 0
+    except Exception as e: 
+        logging.error(f"Deribit API Health Check Failed: {e}")
+        return False
 
 def enrich_instrument_data_with_tickers(instruments: List[Dict[str, Any]], coin: str) -> List[Dict[str, Any]]:
     enriched_data = []
@@ -102,10 +142,12 @@ def enrich_instrument_data_with_tickers(instruments: List[Dict[str, Any]], coin:
 # ==============================================================================
 def get_all_future_expiries_from_data(coin: str, instruments_list: List[Dict]) -> List[str]:
     expiry_dates = set(); now_utc = dt.datetime.now(dt.timezone.utc)
-    date_pattern = re.compile(rf"^{re.escape(coin.upper())}-(\d{{2}}[A-Z]{{3}}\d{{2}})-.*")
+    # Deribit format: BTC-25JAN25-45000-C or BTC-25JAN25-45000-P
+    date_pattern = re.compile(rf"^{re.escape(coin.upper())}-(\d{{2}}[A-Z]{{3}}\d{{2}})-\d+-[CP]$")
     for instr in instruments_list:
         if instr.get('type', '').lower() == 'option':
-            match = date_pattern.match(instr.get('instrument_name', ''))
+            instrument_name = instr.get('instrument_name', '')
+            match = date_pattern.match(instrument_name)
             if match:
                 try:
                     expiry_dt_obj = dt.datetime.strptime(match.group(1), "%d%b%y").replace(hour=8, minute=0, tzinfo=dt.timezone.utc)
@@ -504,7 +546,7 @@ if __name__ == "__main__":
     )
     
     COIN = selected_coin
-    TARGET_PERPETUAL = f"{COIN}-PERPETUAL"
+    TARGET_PERPETUAL = f"{COIN}-PERPETUAL"  # Deribit uses same format
 
     st.title(f"📈 Options Market Analysis: {COIN}")
     st.caption(f"Last Refresh: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S %Z')}")
@@ -527,8 +569,8 @@ if __name__ == "__main__":
         current_spot_price = float(ticker_perp["mark_price"]) if ticker_perp and ticker_perp.get("mark_price") else None
         if current_spot_price is None: st.error(f"Could not determine spot price for {COIN}."); st.stop()
         
-        daily_hist_df = fetch_historical_data(f"{COIN}/USD", days_lookback=365, timeframe='1d')
-        hourly_hist_df = fetch_historical_data(f"{COIN}/USD", days_lookback=30, timeframe='1h')
+        daily_hist_df = fetch_historical_data(f"{COIN}/USD", exchange_id='deribit', days_lookback=365, timeframe='1d')
+        hourly_hist_df = fetch_historical_data(f"{COIN}/USD", exchange_id='deribit', days_lookback=30, timeframe='1h')
         historical_hv = calculate_annualized_hv(daily_hist_df['mark_price_close'])
     
     daily_hist_df = add_indicators_to_df(daily_hist_df, rsi_period=14)
