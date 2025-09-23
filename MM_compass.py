@@ -27,7 +27,7 @@ RISK_FREE_RATE_GLOBAL = 0.05
 for lib in ["requests", "urllib3", "matplotlib"]: logging.getLogger(lib).setLevel(logging.WARNING)
 # API_DELAY_TICKER removed - using parallel processing instead
 CC_FINDER_TOP_N_OPTIONS = 10
-MAX_WORKERS = 12  # Number of parallel workers for ticker fetching (adjustable)
+MAX_WORKERS = 8  # Number of parallel workers for ticker fetching (optimized for Deribit rate limits)
 
 # ==============================================================================
 # API ROBUSTNESS & DATA FETCHING
@@ -49,7 +49,7 @@ def with_retries(max_retries: int = 3, initial_delay: float = 1.0, backoff_facto
 @with_retries()
 def fetch_instruments(coin: str = None) -> List[Dict[str, Any]]:
     try:
-        exchange = ccxt.deribit()
+        exchange = get_deribit_exchange()
         markets = exchange.fetch_markets()
         # Filter for options only and convert to the expected format
         option_instruments = []
@@ -76,11 +76,20 @@ def fetch_instruments(coin: str = None) -> List[Dict[str, Any]]:
         logging.error(f"Failed to fetch instruments from Deribit: {e}")
         return []
 
-@st.cache_data(ttl=5)
+# Create a global exchange instance to reuse connections
+_deribit_exchange = None
+
+def get_deribit_exchange():
+    global _deribit_exchange
+    if _deribit_exchange is None:
+        _deribit_exchange = ccxt.deribit()
+    return _deribit_exchange
+
+@st.cache_data(ttl=30)
 @with_retries()
 def fetch_ticker(instr_name: str) -> Optional[dict]:
     try:
-        exchange = ccxt.deribit()
+        exchange = get_deribit_exchange()
         ticker = exchange.fetch_ticker(instr_name)
         # Convert CCXT ticker format to expected format
         info = ticker.get('info', {})
@@ -125,7 +134,7 @@ def fetch_historical_data(symbol_pair: str, exchange_id: str = 'kraken', days_lo
 
 def check_api_health() -> bool:
     try:
-        exchange = ccxt.deribit()
+        exchange = get_deribit_exchange()
         # Test by trying to fetch markets
         markets = exchange.fetch_markets()
         return len(markets) > 0
@@ -135,6 +144,8 @@ def check_api_health() -> bool:
 
 def fetch_ticker_for_instrument(instrument: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     """Fetch ticker data for a single instrument. Returns (index, enriched_instrument)."""
+    import time
+    time.sleep(0.1)  # Small delay to respect rate limits
     try:
         ticker_data = fetch_ticker(instrument['instrument_name'])
         if ticker_data:
@@ -144,13 +155,21 @@ def fetch_ticker_for_instrument(instrument: Dict[str, Any]) -> Tuple[int, Dict[s
         logging.warning(f"Failed to fetch ticker for {instrument.get('instrument_name', 'unknown')}: {e}")
         return instrument.get('_index', 0), instrument
 
-def enrich_instrument_data_with_tickers(instruments: List[Dict[str, Any]], coin: str) -> List[Dict[str, Any]]:
+def enrich_instrument_data_with_tickers(instruments: List[Dict[str, Any]], coin: str, max_instruments: int = None) -> List[Dict[str, Any]]:
     enriched_data = []
     # Since instruments are now pre-filtered by coin, we can use them directly
     option_instruments = [
         instr for instr in instruments 
         if instr.get('type', '').lower() == 'option' and instr.get('base') == coin.upper()
     ]
+    
+    # Limit the number of instruments to process for faster initial load
+    if max_instruments and len(option_instruments) > max_instruments:
+        # Sort by expiry date (closest first) and take the most recent options
+        option_instruments.sort(key=lambda x: x.get('expiry', ''), reverse=True)
+        option_instruments = option_instruments[:max_instruments]
+        st.info(f"Processing {max_instruments} most recent {coin} options for faster loading. Use 'Load All Options' button to fetch remaining instruments.")
+    
     total_options = len(option_instruments)
     if total_options == 0:
         st.warning(f"No option instruments found for {coin}.")
@@ -652,13 +671,22 @@ if __name__ == "__main__":
 
     if not check_api_health(): st.error("API Health Check Failed. Please try again later."); st.stop()
 
+    # Add option to load all instruments or just a subset
+    col1, col2 = st.columns([3, 1])
+    with col1:
+        load_all = st.button("Load All Options", help="Load all available options (may take several minutes)")
+    with col2:
+        max_options = st.selectbox("Max Options", [200, 500, 1000, "All"], index=0, help="Limit initial load for faster processing")
+    
+    max_instruments = None if load_all else (max_options if isinstance(max_options, int) else None)
+    
     with st.spinner(f"Fetching and enriching {COIN} market data..."):
         # Only fetch instruments for the selected coin
         all_instruments_data_raw = fetch_instruments(COIN)
         if not all_instruments_data_raw: st.error(f"Failed to fetch {COIN} instrument list."); st.stop()
         
         # Since we already filtered by coin, we can use the data directly
-        all_instruments_data = enrich_instrument_data_with_tickers(all_instruments_data_raw, COIN)
+        all_instruments_data = enrich_instrument_data_with_tickers(all_instruments_data_raw, COIN, max_instruments)
         if not all_instruments_data:
             st.error(f"Could not retrieve any option data for {COIN}. The application cannot proceed.")
             st.stop()
