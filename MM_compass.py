@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 import streamlit as st
 import copy
 from functools import wraps
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # ==============================================================================
 # CONFIGURATION AND SETUP
@@ -26,6 +27,7 @@ RISK_FREE_RATE_GLOBAL = 0.05
 for lib in ["requests", "urllib3", "matplotlib"]: logging.getLogger(lib).setLevel(logging.WARNING)
 API_DELAY_TICKER = 0.4  # Keep delay for rate limiting
 CC_FINDER_TOP_N_OPTIONS = 10
+MAX_WORKERS = 12  # Number of parallel workers for ticker fetching (adjustable)
 
 # ==============================================================================
 # API ROBUSTNESS & DATA FETCHING
@@ -127,6 +129,17 @@ def check_api_health() -> bool:
         logging.error(f"Deribit API Health Check Failed: {e}")
         return False
 
+def fetch_ticker_for_instrument(instrument: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    """Fetch ticker data for a single instrument. Returns (index, enriched_instrument)."""
+    try:
+        ticker_data = fetch_ticker(instrument['instrument_name'])
+        if ticker_data:
+            instrument.update(ticker_data)
+        return instrument.get('_index', 0), instrument
+    except Exception as e:
+        logging.warning(f"Failed to fetch ticker for {instrument.get('instrument_name', 'unknown')}: {e}")
+        return instrument.get('_index', 0), instrument
+
 def enrich_instrument_data_with_tickers(instruments: List[Dict[str, Any]], coin: str) -> List[Dict[str, Any]]:
     enriched_data = []
     option_instruments = [
@@ -138,13 +151,49 @@ def enrich_instrument_data_with_tickers(instruments: List[Dict[str, Any]], coin:
         st.warning(f"No option instruments found for {coin}.")
         return []
     
-    progress_text = st.empty(); progress_bar = st.progress(0)
+    # Add index to instruments for ordering results
     for i, instr in enumerate(option_instruments):
-        progress_text.text(f"Fetching Ticker Data for {coin}: {i+1}/{total_options} ({instr['instrument_name']})...")
-        ticker_data = fetch_ticker(instr['instrument_name'])
-        if ticker_data: instr.update(ticker_data)
-        enriched_data.append(instr); progress_bar.progress((i + 1) / total_options)
-    progress_text.text(f"Enrichment complete for {total_options} {coin} options.")
+        instr['_index'] = i
+    
+    progress_text = st.empty(); progress_bar = st.progress(0)
+    progress_text.text(f"Fetching Ticker Data for {coin}: {total_options} instruments using {MAX_WORKERS} parallel workers...")
+    
+    # Use ThreadPoolExecutor for parallel fetching
+    results = [None] * total_options
+    completed_count = 0
+    
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        # Submit all tasks
+        future_to_index = {
+            executor.submit(fetch_ticker_for_instrument, instr): instr['_index'] 
+            for instr in option_instruments
+        }
+        
+        # Collect results as they complete
+        for future in as_completed(future_to_index):
+            try:
+                index, enriched_instrument = future.result()
+                results[index] = enriched_instrument
+                completed_count += 1
+                
+                # Update progress
+                progress_text.text(f"Fetching Ticker Data for {coin}: {completed_count}/{total_options} completed...")
+                progress_bar.progress(completed_count / total_options)
+                
+            except Exception as e:
+                index = future_to_index[future]
+                logging.error(f"Error processing instrument at index {index}: {e}")
+                completed_count += 1
+                progress_bar.progress(completed_count / total_options)
+    
+    # Filter out None results and clean up temporary index
+    enriched_data = []
+    for result in results:
+        if result is not None:
+            result.pop('_index', None)  # Remove temporary index
+            enriched_data.append(result)
+    
+    progress_text.text(f"Enrichment complete for {len(enriched_data)} {coin} options using parallel processing.")
     return enriched_data
 
 # ==============================================================================
