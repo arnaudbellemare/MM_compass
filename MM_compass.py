@@ -47,7 +47,7 @@ def with_retries(max_retries: int = 3, initial_delay: float = 1.0, backoff_facto
 
 @st.cache_data(ttl=600)
 @with_retries()
-def fetch_instruments() -> List[Dict[str, Any]]:
+def fetch_instruments(coin: str = None) -> List[Dict[str, Any]]:
     try:
         exchange = ccxt.deribit()
         markets = exchange.fetch_markets()
@@ -55,6 +55,10 @@ def fetch_instruments() -> List[Dict[str, Any]]:
         option_instruments = []
         for market in markets:
             if market.get('type') == 'option':
+                # If coin is specified, filter by coin
+                if coin and market.get('base') != coin.upper():
+                    continue
+                    
                 # Convert Deribit market format to expected format
                 instrument = {
                     'instrument_name': market['id'],
@@ -142,9 +146,10 @@ def fetch_ticker_for_instrument(instrument: Dict[str, Any]) -> Tuple[int, Dict[s
 
 def enrich_instrument_data_with_tickers(instruments: List[Dict[str, Any]], coin: str) -> List[Dict[str, Any]]:
     enriched_data = []
+    # Since instruments are now pre-filtered by coin, we can use them directly
     option_instruments = [
         instr for instr in instruments 
-        if instr.get('type', '').lower() == 'option' and instr.get('instrument_name', '').startswith(f"{coin}-")
+        if instr.get('type', '').lower() == 'option' and instr.get('base') == coin.upper()
     ]
     total_options = len(option_instruments)
     if total_options == 0:
@@ -204,7 +209,7 @@ def get_all_future_expiries_from_data(coin: str, instruments_list: List[Dict]) -
     # Deribit format: BTC-25JAN25-45000-C or BTC-25JAN25-45000-P
     date_pattern = re.compile(rf"^{re.escape(coin.upper())}-(\d{{2}}[A-Z]{{3}}\d{{2}})-\d+-[CP]$")
     for instr in instruments_list:
-        if instr.get('type', '').lower() == 'option':
+        if instr.get('type', '').lower() == 'option' and instr.get('base') == coin.upper():
             instrument_name = instr.get('instrument_name', '')
             match = date_pattern.match(instrument_name)
             if match:
@@ -647,10 +652,12 @@ if __name__ == "__main__":
 
     if not check_api_health(): st.error("API Health Check Failed. Please try again later."); st.stop()
 
-    with st.spinner("Fetching and enriching all market data..."):
-        all_instruments_data_raw = fetch_instruments()
-        if not all_instruments_data_raw: st.error("Failed to fetch instrument list."); st.stop()
+    with st.spinner(f"Fetching and enriching {COIN} market data..."):
+        # Only fetch instruments for the selected coin
+        all_instruments_data_raw = fetch_instruments(COIN)
+        if not all_instruments_data_raw: st.error(f"Failed to fetch {COIN} instrument list."); st.stop()
         
+        # Since we already filtered by coin, we can use the data directly
         all_instruments_data = enrich_instrument_data_with_tickers(all_instruments_data_raw, COIN)
         if not all_instruments_data:
             st.error(f"Could not retrieve any option data for {COIN}. The application cannot proceed.")
