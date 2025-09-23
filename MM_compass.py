@@ -203,10 +203,9 @@ def enrich_instrument_data_with_tickers(instruments: List[Dict[str, Any]], coin:
         if original_count > filtered_count:
             st.info(f"{sigma_multiplier}σ filtering: {filtered_count} options within {sigma_multiplier}σ of ${current_price:,.2f} (filtered from {original_count} total)")
     
-    # Limit the number of instruments to process for faster initial load
-    # Apply this limit AFTER 2-sigma filtering to get the most relevant options
-    if max_instruments and len(option_instruments) > max_instruments:
-        # Sort by strike price proximity to current price for better relevance
+    # Sort by strike price proximity to current price for better relevance
+    # This ensures the most relevant options are processed first
+    if current_price is not None:
         def strike_distance(instrument):
             strike = instrument.get('strike')
             if strike is not None:
@@ -217,8 +216,7 @@ def enrich_instrument_data_with_tickers(instruments: List[Dict[str, Any]], coin:
             return float('inf')
         
         option_instruments.sort(key=strike_distance)
-        option_instruments = option_instruments[:max_instruments]
-        st.info(f"Processing {max_instruments} most relevant {coin} options (closest to current price) for faster loading.")
+        st.info(f"Processing {len(option_instruments)} {coin} options sorted by proximity to current price (${current_price:,.2f}).")
     
     total_options = len(option_instruments)
     if total_options == 0:
@@ -721,18 +719,17 @@ if __name__ == "__main__":
 
     if not check_api_health(): st.error("API Health Check Failed. Please try again later."); st.stop()
 
-    # Add option to load all instruments or just a subset
-    col1, col2, col3 = st.columns([2, 1, 1])
+    # Sigma filtering options
+    col1, col2 = st.columns([2, 1])
     with col1:
-        load_all = st.button("Load All Options", help="Load all available options (may take several minutes)")
-    with col2:
-        max_options = st.selectbox("Max Options", [200, 500, 1000, "All"], index=0, help="Limit initial load for faster processing")
-    with col3:
-        sigma_level = st.selectbox("Sigma Filtering", ["None", "1σ", "2σ"], index=2, help="Filter options by standard deviations from current price")
+        sigma_level = st.selectbox("Sigma Filtering", ["None", "1σ", "2σ", "3σ"], index=2, help="Filter options by standard deviations from current price")
         use_sigma_filter = sigma_level != "None"
-        sigma_multiplier = 1.0 if sigma_level == "1σ" else 2.0 if sigma_level == "2σ" else 2.0
+        sigma_multiplier = 1.0 if sigma_level == "1σ" else 2.0 if sigma_level == "2σ" else 3.0 if sigma_level == "3σ" else 2.0
+    with col2:
+        load_all = st.button("Load All Options", help="Load all available options (may take several minutes)")
     
-    max_instruments = None if load_all else (max_options if isinstance(max_options, int) else None)
+    # No max_instruments limit - let sigma filtering determine the number of options
+    max_instruments = None
     
     with st.spinner(f"Fetching and enriching {COIN} market data..."):
         # First get the current spot price for sigma filtering
