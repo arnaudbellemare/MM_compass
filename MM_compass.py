@@ -25,7 +25,7 @@ st.set_page_config(layout="wide", page_title="Crypto Options Dashboard", page_ic
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(filename)s:%(lineno)d - %(message)s", handlers=[logging.StreamHandler()])
 RISK_FREE_RATE_GLOBAL = 0.05
 for lib in ["requests", "urllib3", "matplotlib"]: logging.getLogger(lib).setLevel(logging.WARNING)
-API_DELAY_TICKER = 0.4  # Keep delay for rate limiting
+# API_DELAY_TICKER removed - using parallel processing instead
 CC_FINDER_TOP_N_OPTIONS = 10
 MAX_WORKERS = 12  # Number of parallel workers for ticker fetching (adjustable)
 
@@ -510,22 +510,57 @@ class ExpiryVegaAnalyzer:
             ticker_perp = fetch_ticker(self.perpetual_instrument_name)
             if ticker_perp and ticker_perp.get("mark_price"): self.current_spot_price = float(ticker_perp["mark_price"])
             else: logging.error(f"CRITICAL: Failed to obtain spot price for {self.expiry_str_url}."); return
+        # Process instruments in parallel
         results_list = []
-        for name in instrument_names:
-            ticker = fetch_ticker(name); time.sleep(API_DELAY_TICKER)
-            if not ticker: continue
-            mp = ticker.get("mark_price"); iv = ticker.get("iv")
-            if pd.isna(mp) or mp <= 1e-6 or pd.isna(iv) or iv <= 1e-6: continue
-            try: parts = name.split('-'); strike = float(parts[2]); opt_type = parts[3].upper()
-            except (IndexError, ValueError): continue
-            if opt_type not in ['C', 'P']: continue
-            greeks = self._calculate_bs_greeks(self.current_spot_price, strike, self.current_ttm, self.risk_free_rate, iv, opt_type)
-            if greeks[0] is None: continue
-            delta, gamma, vega, theta_annual = greeks
-            intrinsic_value = max(0, self.current_spot_price - strike) if opt_type == 'C' else max(0, strike - self.current_spot_price)
-            time_value = mp - intrinsic_value; moneyness = strike / self.current_spot_price
-            vrp = iv - self.global_hv if self.global_hv is not None else np.nan
-            results_list.append({"instrument_name": name, "strike": strike, "option_type": opt_type, "mark_price": mp, "iv_api": iv, "open_interest": ticker.get("open_interest", 0.0), "delta_bs": delta, "gamma_bs": gamma, "vega_bs_api_iv": vega, "theta_bs_daily_usd": theta_annual / 365.25 if theta_annual is not None else None, "T_years": self.current_ttm, "time_value": time_value, "moneyness": moneyness, "vrp": vrp})
+        
+        def process_instrument(name):
+            """Process a single instrument and return results or None if invalid."""
+            try:
+                ticker = fetch_ticker(name)
+                if not ticker: return None
+                mp = ticker.get("mark_price"); iv = ticker.get("iv")
+                # Convert to float and handle None/string values
+                try:
+                    mp = float(mp) if mp is not None else None
+                    iv = float(iv) if iv is not None else None
+                except (ValueError, TypeError):
+                    return None
+                if mp is None or mp <= 1e-6 or iv is None or iv <= 1e-6: return None
+                try: parts = name.split('-'); strike = float(parts[2]); opt_type = parts[3].upper()
+                except (IndexError, ValueError): return None
+                if opt_type not in ['C', 'P']: return None
+                greeks = self._calculate_bs_greeks(self.current_spot_price, strike, self.current_ttm, self.risk_free_rate, iv, opt_type)
+                if greeks[0] is None: return None
+                delta, gamma, vega, theta_annual = greeks
+                intrinsic_value = max(0, self.current_spot_price - strike) if opt_type == 'C' else max(0, strike - self.current_spot_price)
+                time_value = mp - intrinsic_value; moneyness = strike / self.current_spot_price
+                vrp = iv - self.global_hv if self.global_hv is not None else np.nan
+                # Convert open_interest to float
+                open_interest = ticker.get("open_interest", 0.0)
+                try:
+                    open_interest = float(open_interest) if open_interest is not None else 0.0
+                except (ValueError, TypeError):
+                    open_interest = 0.0
+                
+                return {"instrument_name": name, "strike": strike, "option_type": opt_type, "mark_price": mp, "iv_api": iv, "open_interest": open_interest, "delta_bs": delta, "gamma_bs": gamma, "vega_bs_api_iv": vega, "theta_bs_daily_usd": theta_annual / 365.25 if theta_annual is not None else None, "T_years": self.current_ttm, "time_value": time_value, "moneyness": moneyness, "vrp": vrp}
+            except Exception as e:
+                logging.warning(f"Error processing instrument {name}: {e}")
+                return None
+        
+        # Use ThreadPoolExecutor for parallel processing
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+            # Submit all tasks
+            future_to_name = {executor.submit(process_instrument, name): name for name in instrument_names}
+            
+            # Collect results as they complete
+            for future in as_completed(future_to_name):
+                try:
+                    result = future.result()
+                    if result is not None:
+                        results_list.append(result)
+                except Exception as e:
+                    name = future_to_name[future]
+                    logging.warning(f"Error processing instrument {name}: {e}")
         if not results_list: logging.warning(f"No valid option data for {self.expiry_str_url}."); return
         self.analysis_results_df = pd.DataFrame(results_list)
         self.analysis_results_df = self._fit_rsi_conditioned_svi(self.analysis_results_df)
