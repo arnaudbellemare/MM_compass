@@ -155,13 +155,53 @@ def fetch_ticker_for_instrument(instrument: Dict[str, Any]) -> Tuple[int, Dict[s
         logging.warning(f"Failed to fetch ticker for {instrument.get('instrument_name', 'unknown')}: {e}")
         return instrument.get('_index', 0), instrument
 
-def enrich_instrument_data_with_tickers(instruments: List[Dict[str, Any]], coin: str, max_instruments: int = None) -> List[Dict[str, Any]]:
+def filter_instruments_by_sigma_range(instruments: List[Dict[str, Any]], coin: str, current_price: float, sigma_multiplier: float = 2.0) -> List[Dict[str, Any]]:
+    """
+    Filter instruments to only include those within sigma_multiplier standard deviations from current price.
+    This focuses on the most relevant options near the money.
+    """
+    if current_price is None or current_price <= 0:
+        return instruments
+    
+    # Calculate price range based on sigma
+    # For options, we typically use a reasonable volatility assumption (e.g., 50-100% annualized)
+    # We'll use a conservative 80% volatility for the calculation
+    annual_volatility = 0.8
+    time_to_expiry = 30 / 365.25  # Assume 30 days average to expiry for filtering
+    sigma = current_price * annual_volatility * (time_to_expiry ** 0.5)
+    
+    lower_bound = current_price - (sigma_multiplier * sigma)
+    upper_bound = current_price + (sigma_multiplier * sigma)
+    
+    filtered_instruments = []
+    for instrument in instruments:
+        if instrument.get('type', '').lower() == 'option' and instrument.get('base') == coin.upper():
+            strike = instrument.get('strike')
+            if strike is not None:
+                try:
+                    strike_float = float(strike)
+                    if lower_bound <= strike_float <= upper_bound:
+                        filtered_instruments.append(instrument)
+                except (ValueError, TypeError):
+                    continue
+    
+    return filtered_instruments
+
+def enrich_instrument_data_with_tickers(instruments: List[Dict[str, Any]], coin: str, max_instruments: int = None, current_price: float = None, use_sigma_filtering: bool = True) -> List[Dict[str, Any]]:
     enriched_data = []
     # Since instruments are now pre-filtered by coin, we can use them directly
     option_instruments = [
         instr for instr in instruments 
         if instr.get('type', '').lower() == 'option' and instr.get('base') == coin.upper()
     ]
+    
+    # Apply 2-sigma filtering to focus on near-the-money options
+    if use_sigma_filtering and current_price is not None:
+        original_count = len(option_instruments)
+        option_instruments = filter_instruments_by_sigma_range(option_instruments, coin, current_price, 2.0)
+        filtered_count = len(option_instruments)
+        if original_count > filtered_count:
+            st.info(f"2-sigma filtering: {filtered_count} options within 2σ of ${current_price:,.2f} (filtered from {original_count} total)")
     
     # Limit the number of instruments to process for faster initial load
     if max_instruments and len(option_instruments) > max_instruments:
@@ -672,31 +712,38 @@ if __name__ == "__main__":
     if not check_api_health(): st.error("API Health Check Failed. Please try again later."); st.stop()
 
     # Add option to load all instruments or just a subset
-    col1, col2 = st.columns([3, 1])
+    col1, col2, col3 = st.columns([2, 1, 1])
     with col1:
         load_all = st.button("Load All Options", help="Load all available options (may take several minutes)")
     with col2:
         max_options = st.selectbox("Max Options", [200, 500, 1000, "All"], index=0, help="Limit initial load for faster processing")
+    with col3:
+        use_sigma_filter = st.checkbox("2σ Filtering", value=True, help="Only load options within 2 standard deviations of current price")
     
     max_instruments = None if load_all else (max_options if isinstance(max_options, int) else None)
     
     with st.spinner(f"Fetching and enriching {COIN} market data..."):
+        # First get the current spot price for sigma filtering
+        ticker_perp = fetch_ticker(TARGET_PERPETUAL)
+        current_spot_price = float(ticker_perp["mark_price"]) if ticker_perp and ticker_perp.get("mark_price") else None
+        if current_spot_price is None: st.error(f"Could not determine spot price for {COIN}."); st.stop()
+        
+        st.info(f"Current {COIN} price: ${current_spot_price:,.2f}")
+        
         # Only fetch instruments for the selected coin
         all_instruments_data_raw = fetch_instruments(COIN)
         if not all_instruments_data_raw: st.error(f"Failed to fetch {COIN} instrument list."); st.stop()
         
         # Since we already filtered by coin, we can use the data directly
-        all_instruments_data = enrich_instrument_data_with_tickers(all_instruments_data_raw, COIN, max_instruments)
+        all_instruments_data = enrich_instrument_data_with_tickers(
+            all_instruments_data_raw, COIN, max_instruments, current_spot_price, use_sigma_filter
+        )
         if not all_instruments_data:
             st.error(f"Could not retrieve any option data for {COIN}. The application cannot proceed.")
             st.stop()
 
         all_expiries = get_all_future_expiries_from_data(COIN, all_instruments_data)
         if not all_expiries: st.error(f"No future expiries found for {COIN}."); st.stop()
-        
-        ticker_perp = fetch_ticker(TARGET_PERPETUAL)
-        current_spot_price = float(ticker_perp["mark_price"]) if ticker_perp and ticker_perp.get("mark_price") else None
-        if current_spot_price is None: st.error(f"Could not determine spot price for {COIN}."); st.stop()
         
         daily_hist_df = fetch_historical_data(f"{COIN}/USD", exchange_id='deribit', days_lookback=365, timeframe='1d')
         hourly_hist_df = fetch_historical_data(f"{COIN}/USD", exchange_id='deribit', days_lookback=30, timeframe='1h')
