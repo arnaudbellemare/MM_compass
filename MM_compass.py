@@ -407,6 +407,8 @@ def calculate_market_wide_delta_profile(analyzers: Dict[str, 'ExpiryVegaAnalyzer
     price_scenarios = np.linspace(current_price * 0.85, current_price * 1.15, 31)
     
     profile_data = []
+    debug_info = []  # For debugging
+    
     for spot_price in price_scenarios:
         total_delta_exposure = 0
         total_gamma_exposure = 0
@@ -444,10 +446,28 @@ def calculate_market_wide_delta_profile(analyzers: Dict[str, 'ExpiryVegaAnalyzer
                     gamma = n_prime_d1 / (S * sigma_T_sqrt + 1e-9)
                 
                 # MM is short options, so hedge requirement is -delta * OI
-                total_delta_exposure += -delta * oi
-                total_gamma_exposure += -gamma * oi
+                delta_contribution = -delta * oi
+                gamma_contribution = -gamma * oi
                 
-            except Exception:
+                total_delta_exposure += delta_contribution
+                total_gamma_exposure += gamma_contribution
+                
+                # Debug: Collect info for first few options
+                if len(debug_info) < 5:
+                    debug_info.append({
+                        'spot_price': spot_price,
+                        'strike': K,
+                        'option_type': option_type,
+                        'ttm': T,
+                        'iv': sigma,
+                        'oi': oi,
+                        'delta': delta,
+                        'gamma': gamma,
+                        'delta_contrib': delta_contribution,
+                        'gamma_contrib': gamma_contribution
+                    })
+                
+            except Exception as e:
                 continue
         
         profile_data.append({
@@ -455,6 +475,9 @@ def calculate_market_wide_delta_profile(analyzers: Dict[str, 'ExpiryVegaAnalyzer
             'required_mm_hedge_coin': total_delta_exposure,
             'gamma_exposure': total_gamma_exposure
         })
+    
+    # Attach debug info to the function for debugging
+    calculate_market_wide_delta_profile.debug_info = debug_info
     
     return pd.DataFrame(profile_data)
 
@@ -978,8 +1001,23 @@ if __name__ == "__main__":
         
         # Add gamma exposure chart
         if not market_wide_delta_df.empty and 'gamma_exposure' in market_wide_delta_df.columns:
+            # Debug: Show gamma exposure statistics
+            gamma_stats = market_wide_delta_df['gamma_exposure'].describe()
             st.markdown(f"#### Market-Wide Gamma Exposure - {COIN}")
             st.caption("*Shows acceleration effects - how hedge requirements change as price moves*")
+            
+            # Debug info
+            with st.expander("🔍 Gamma Exposure Debug Info"):
+                st.write("Gamma exposure statistics:")
+                st.write(gamma_stats)
+                st.write("Sample gamma values:")
+                st.write(market_wide_delta_df[['spot_price_scenario', 'gamma_exposure']].head(10))
+                
+                # Show debug calculation info
+                st.write("Debug calculation details:")
+                if hasattr(calculate_market_wide_delta_profile, 'debug_info'):
+                    debug_df = pd.DataFrame(calculate_market_wide_delta_profile.debug_info)
+                    st.dataframe(debug_df)
             
             gamma_chart = alt.Chart(market_wide_delta_df).mark_line(
                 color='purple',
