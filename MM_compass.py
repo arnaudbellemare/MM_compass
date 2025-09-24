@@ -377,97 +377,213 @@ def cc_finder_calculate_macd_pandas(prices_arr, short_period=12, long_period=26,
 # VISUALIZATION FUNCTIONS
 # ==============================================================================
 def calculate_market_wide_delta_profile(analyzers: Dict[str, 'ExpiryVegaAnalyzer']) -> pd.DataFrame:
-    """Aggregates delta profiles from all expiries."""
-    all_profiles = [analyzer.get_mm_delta_hedging_profile_df() for analyzer in analyzers.values()]
-    valid_profiles = [df for df in all_profiles if not df.empty and 'spot_price_scenario' in df.columns]
-    if not valid_profiles: return pd.DataFrame()
-    # The column name is now 'required_mm_hedge_coin'
-    return pd.concat(valid_profiles).groupby('spot_price_scenario')['required_mm_hedge_coin'].sum().reset_index()
+    """Calculate market-wide delta sensitivity profile showing how MM hedge requirements change with price."""
+    if not analyzers: return pd.DataFrame()
+    
+    # Get all options data from all analyzers
+    all_options_data = []
+    for analyzer in analyzers.values():
+        if not analyzer.get_analysis_df().empty:
+            df = analyzer.get_analysis_df()
+            if 'strike' in df.columns and 'option_type' in df.columns and 'open_interest' in df.columns:
+                df['expiry'] = analyzer.expiry_str_url
+                df['ttm'] = analyzer.current_ttm
+                all_options_data.append(df)
+    
+    if not all_options_data:
+        return pd.DataFrame()
+    
+    combined_df = pd.concat(all_options_data, ignore_index=True)
+    
+    # Filter for options with valid data
+    valid_options = combined_df.dropna(subset=['strike', 'option_type', 'open_interest', 'iv_api'])
+    valid_options = valid_options[valid_options['open_interest'] > 0]
+    
+    if valid_options.empty:
+        return pd.DataFrame()
+    
+    # Create price scenarios
+    current_price = valid_options['strike'].median()  # Use median strike as proxy for current price
+    price_scenarios = np.linspace(current_price * 0.85, current_price * 1.15, 31)
+    
+    profile_data = []
+    for spot_price in price_scenarios:
+        total_delta_exposure = 0
+        total_gamma_exposure = 0
+        
+        for _, option in valid_options.iterrows():
+            try:
+                # Calculate Greeks for this spot price
+                from scipy.stats import norm as scipy_norm
+                
+                S = spot_price
+                K = option['strike']
+                T = option['ttm']
+                r = 0.05  # Risk-free rate
+                sigma = float(option['iv_api'])
+                option_type = option['option_type']
+                oi = float(option['open_interest'])
+                
+                if T <= 1e-9:
+                    delta = 1.0 if S > K else (0.5 if S == K else 0.0) if option_type == 'C' else (-1.0 if S < K else (-0.5 if S == K else 0.0))
+                    gamma = 0.0
+                else:
+                    if sigma <= 1e-6: sigma = 1e-6
+                    sigma_T_sqrt = sigma * np.sqrt(T)
+                    d1 = (np.log(S / K) + (r + 0.5 * sigma**2) * T) / (sigma_T_sqrt + 1e-9)
+                    d2 = d1 - sigma_T_sqrt
+                    n_prime_d1 = scipy_norm.pdf(d1)
+                    
+                    if option_type == 'C':
+                        delta = scipy_norm.cdf(d1)
+                    elif option_type == 'P':
+                        delta = scipy_norm.cdf(d1) - 1
+                    else:
+                        continue
+                    
+                    gamma = n_prime_d1 / (S * sigma_T_sqrt + 1e-9)
+                
+                # MM is short options, so hedge requirement is -delta * OI
+                total_delta_exposure += -delta * oi
+                total_gamma_exposure += -gamma * oi
+                
+            except Exception:
+                continue
+        
+        profile_data.append({
+            'spot_price_scenario': spot_price,
+            'required_mm_hedge_coin': total_delta_exposure,
+            'gamma_exposure': total_gamma_exposure
+        })
+    
+    return pd.DataFrame(profile_data)
 
 def plot_market_wide_delta_profile(df: pd.DataFrame, current_spot: float, coin: str):
-    """Plots the market-wide delta hedging profile dynamically for the selected coin."""
+    """Plots the market-wide delta sensitivity profile showing how hedge requirements change with price."""
     if df.empty:
         st.info("Market-Wide Delta Profile data not available.")
         return
 
-    st.markdown(f"#### Market-Wide MM Delta Hedging Profile - {coin}")
+    st.markdown(f"#### Market-Wide MM Delta Sensitivity - {coin}")
+    st.caption("*Shows how MM hedge requirements change with spot price movements*")
 
-    gradient_area = alt.Chart(df).mark_area(
-        line={'color':'darkred', 'size': 2.5},
-        opacity=0.7,
-        color=alt.Gradient(
-            gradient='linear',
-            stops=[alt.GradientStop(color='lightcoral', offset=0), alt.GradientStop(color='white', offset=0.5), alt.GradientStop(color='lightseagreen', offset=1)],
-            x1=1, x2=1, y1=1, y2=0
-        )
+    # Create a line chart instead of area chart for better visibility of the curve
+    line_chart = alt.Chart(df).mark_line(
+        stroke='darkred',
+        strokeWidth=3,
+        point=True,
+        pointSize=50,
+        pointColor='darkred'
     ).encode(
         x=alt.X('spot_price_scenario:Q', title='Spot Price Scenario ($)', axis=alt.Axis(format='$,.0f', labelAngle=0)),
-        y=alt.Y('required_mm_hedge_coin:Q', title=f'Total MM Required Hedge ({coin})', axis=alt.Axis(format=",.1f")),
+        y=alt.Y('required_mm_hedge_coin:Q', title=f'MM Delta Hedge Required ({coin})', axis=alt.Axis(format=",.0f")),
         tooltip=[
-            alt.Tooltip('spot_price_scenario:Q', format='$,.0f', title='Spot Scenario'),
-            alt.Tooltip('required_mm_hedge_coin:Q', format='.2f', title=f'Total Hedge ({coin})')
+            alt.Tooltip('spot_price_scenario:Q', format='$,.0f', title='Spot Price'),
+            alt.Tooltip('required_mm_hedge_coin:Q', format=',.0f', title=f'MM Hedge Required ({coin})'),
+            alt.Tooltip('gamma_exposure:Q', format=',.0f', title='Gamma Exposure')
         ]
     )
 
-    spot_rule = alt.Chart(pd.DataFrame({'spot': [current_spot]})).mark_rule(color='blue', strokeDash=[3, 3], size=1.5).encode(x='spot:Q')
+    # Add zero line for reference
+    zero_line = alt.Chart(pd.DataFrame({'y': [0]})).mark_rule(
+        stroke='gray', 
+        strokeDash=[2, 2], 
+        strokeWidth=1
+    ).encode(y='y')
 
-    chart = (gradient_area + spot_rule).properties(
-        title=f"Market-Wide MM Delta Hedging Profile - {coin}",
+    # Current spot price line
+    spot_rule = alt.Chart(pd.DataFrame({'spot': [current_spot]})).mark_rule(
+        color='blue', 
+        strokeDash=[5, 5], 
+        strokeWidth=2
+    ).encode(x='spot:Q')
+
+    # Combine all elements
+    chart = (zero_line + line_chart + spot_rule).properties(
+        title=f"MM Delta Sensitivity Profile - {coin}",
         height=400
     ).interactive()
 
     st.altair_chart(chart, use_container_width=True, theme="streamlit")
+    
+    # Add interpretation
+    if not df.empty:
+        # Find the closest price scenario to current spot
+        df['price_diff'] = abs(df['spot_price_scenario'] - current_spot)
+        closest_row = df.loc[df['price_diff'].idxmin()]
+        current_hedge = closest_row['required_mm_hedge_coin']
+        st.info(f"**Current MM Hedge Required**: {current_hedge:,.0f} {coin} | **Interpretation**: {'MMs need to SELL' if current_hedge < 0 else 'MMs need to BUY'} {coin} to hedge positions")
 
 def calculate_public_positioning_profile(analyzers: Dict[str, 'ExpiryVegaAnalyzer']) -> pd.DataFrame:
-    """Calculate public positioning by inverting MM positioning (Short is Long concept)."""
-    all_profiles = [analyzer.get_mm_delta_hedging_profile_df() for analyzer in analyzers.values()]
-    valid_profiles = [df for df in all_profiles if not df.empty and 'spot_price_scenario' in df.columns]
-    if not valid_profiles: return pd.DataFrame()
-    
-    # Aggregate MM profiles
-    mm_profile = pd.concat(valid_profiles).groupby('spot_price_scenario')['required_mm_hedge_coin'].sum().reset_index()
+    """Calculate public positioning by inverting MM delta sensitivity profile."""
+    # Use the same logic as MM delta profile but invert the results
+    mm_profile = calculate_market_wide_delta_profile(analyzers)
+    if mm_profile.empty:
+        return pd.DataFrame()
     
     # Invert MM positioning to get public positioning
-    # MM needs to hedge = -Public position
-    mm_profile['public_position_coin'] = -mm_profile['required_mm_hedge_coin']
+    public_profile = mm_profile.copy()
+    public_profile['public_position_coin'] = -mm_profile['required_mm_hedge_coin']
+    public_profile['public_gamma_exposure'] = -mm_profile['gamma_exposure']
     
-    return mm_profile
+    return public_profile
 
 def plot_public_positioning_profile(df: pd.DataFrame, current_spot: float, coin: str):
-    """Plots the public positioning profile (inverse of MM positioning)."""
+    """Plots the public positioning sensitivity profile showing how public positions change with price."""
     if df.empty:
         st.info("Public Positioning data not available.")
         return
 
-    st.markdown(f"#### Public Positioning Profile - {coin}")
-    st.caption("*Inverse of MM positioning - shows where the public is positioned*")
+    st.markdown(f"#### Public Positioning Sensitivity - {coin}")
+    st.caption("*Shows how public net positions change with spot price movements*")
 
-    # Create gradient based on positioning direction
-    gradient_area = alt.Chart(df).mark_area(
-        line={'color':'darkgreen', 'size': 2.5},
-        opacity=0.7,
-        color=alt.Gradient(
-            gradient='linear',
-            stops=[alt.GradientStop(color='lightgreen', offset=0), alt.GradientStop(color='white', offset=0.5), alt.GradientStop(color='lightcoral', offset=1)],
-            x1=1, x2=1, y1=1, y2=0
-        )
+    # Create a line chart showing public positioning sensitivity
+    line_chart = alt.Chart(df).mark_line(
+        stroke='darkgreen',
+        strokeWidth=3,
+        point=True,
+        pointSize=50,
+        pointColor='darkgreen'
     ).encode(
         x=alt.X('spot_price_scenario:Q', title='Spot Price Scenario ($)', axis=alt.Axis(format='$,.0f', labelAngle=0)),
-        y=alt.Y('public_position_coin:Q', title=f'Public Position ({coin})', axis=alt.Axis(format=",.1f")),
+        y=alt.Y('public_position_coin:Q', title=f'Public Net Position ({coin})', axis=alt.Axis(format=",.0f")),
         tooltip=[
-            alt.Tooltip('spot_price_scenario:Q', format='$,.0f', title='Spot Scenario'),
-            alt.Tooltip('public_position_coin:Q', format='.2f', title=f'Public Position ({coin})')
+            alt.Tooltip('spot_price_scenario:Q', format='$,.0f', title='Spot Price'),
+            alt.Tooltip('public_position_coin:Q', format=',.0f', title=f'Public Position ({coin})'),
+            alt.Tooltip('public_gamma_exposure:Q', format=',.0f', title='Public Gamma Exposure')
         ]
     )
 
-    spot_rule = alt.Chart(pd.DataFrame({'spot': [current_spot]})).mark_rule(color='blue', strokeDash=[3, 3], size=1.5).encode(x='spot:Q')
+    # Add zero line for reference
+    zero_line = alt.Chart(pd.DataFrame({'y': [0]})).mark_rule(
+        stroke='gray', 
+        strokeDash=[2, 2], 
+        strokeWidth=1
+    ).encode(y='y')
 
-    chart = (gradient_area + spot_rule).properties(
-        title=f"Public Positioning Profile - {coin}",
+    # Current spot price line
+    spot_rule = alt.Chart(pd.DataFrame({'spot': [current_spot]})).mark_rule(
+        color='blue', 
+        strokeDash=[5, 5], 
+        strokeWidth=2
+    ).encode(x='spot:Q')
+
+    # Combine all elements
+    chart = (zero_line + line_chart + spot_rule).properties(
+        title=f"Public Positioning Sensitivity - {coin}",
         height=400
     ).interactive()
 
     st.altair_chart(chart, use_container_width=True, theme="streamlit")
+    
+    # Add interpretation
+    if not df.empty:
+        # Find the closest price scenario to current spot
+        df['price_diff'] = abs(df['spot_price_scenario'] - current_spot)
+        closest_row = df.loc[df['price_diff'].idxmin()]
+        current_position = closest_row['public_position_coin']
+        sentiment = "BULLISH" if current_position > 0 else "BEARISH" if current_position < 0 else "NEUTRAL"
+        st.info(f"**Current Public Position**: {current_position:,.0f} {coin} | **Sentiment**: {sentiment} | **Interpretation**: Public is {'net LONG' if current_position > 0 else 'net SHORT' if current_position < 0 else 'NEUTRAL'}")
 
 def plot_enhanced_compass(term_structure_df: pd.DataFrame):
     col1, col2 = st.columns([2, 1])
@@ -643,6 +759,7 @@ class ExpiryVegaAnalyzer:
             try:
                 ticker = fetch_ticker(name)
                 if not ticker: return None
+                
                 mp = ticker.get("mark_price"); iv = ticker.get("iv")
                 # Convert to float and handle None/string values
                 try:
@@ -651,15 +768,20 @@ class ExpiryVegaAnalyzer:
                 except (ValueError, TypeError):
                     return None
                 if mp is None or mp <= 1e-6 or iv is None or iv <= 1e-6: return None
-                try: parts = name.split('-'); strike = float(parts[2]); opt_type = parts[3].upper()
-                except (IndexError, ValueError): return None
+                
+                try: 
+                    parts = name.split('-'); strike = float(parts[2]); opt_type = parts[3].upper()
+                except (IndexError, ValueError): 
+                    return None
                 if opt_type not in ['C', 'P']: return None
+                
                 greeks = self._calculate_bs_greeks(self.current_spot_price, strike, self.current_ttm, self.risk_free_rate, iv, opt_type)
                 if greeks[0] is None: return None
                 delta, gamma, vega, theta_annual = greeks
                 intrinsic_value = max(0, self.current_spot_price - strike) if opt_type == 'C' else max(0, strike - self.current_spot_price)
                 time_value = mp - intrinsic_value; moneyness = strike / self.current_spot_price
                 vrp = iv - self.global_hv if self.global_hv is not None else np.nan
+                
                 # Convert open_interest to float
                 open_interest = ticker.get("open_interest", 0.0)
                 try:
@@ -847,6 +969,54 @@ if __name__ == "__main__":
         # Add public positioning chart below MM delta profile
         public_positioning_df = calculate_public_positioning_profile(analyzers)
         plot_public_positioning_profile(public_positioning_df, current_spot_price, COIN)
+        
+        # Add gamma exposure chart
+        if not market_wide_delta_df.empty and 'gamma_exposure' in market_wide_delta_df.columns:
+            st.markdown(f"#### Market-Wide Gamma Exposure - {COIN}")
+            st.caption("*Shows acceleration effects - how hedge requirements change as price moves*")
+            
+            gamma_chart = alt.Chart(market_wide_delta_df).mark_line(
+                stroke='purple',
+                strokeWidth=3,
+                point=True,
+                pointSize=50,
+                pointColor='purple'
+            ).encode(
+                x=alt.X('spot_price_scenario:Q', title='Spot Price Scenario ($)', axis=alt.Axis(format='$,.0f', labelAngle=0)),
+                y=alt.Y('gamma_exposure:Q', title=f'MM Gamma Exposure ({COIN})', axis=alt.Axis(format=",.0f")),
+                tooltip=[
+                    alt.Tooltip('spot_price_scenario:Q', format='$,.0f', title='Spot Price'),
+                    alt.Tooltip('gamma_exposure:Q', format=',.0f', title=f'Gamma Exposure ({COIN})')
+                ]
+            )
+            
+            zero_line_gamma = alt.Chart(pd.DataFrame({'y': [0]})).mark_rule(
+                stroke='gray', 
+                strokeDash=[2, 2], 
+                strokeWidth=1
+            ).encode(y='y')
+            
+            spot_rule_gamma = alt.Chart(pd.DataFrame({'spot': [current_spot_price]})).mark_rule(
+                color='blue', 
+                strokeDash=[5, 5], 
+                strokeWidth=2
+            ).encode(x='spot:Q')
+            
+            gamma_chart_final = (zero_line_gamma + gamma_chart + spot_rule_gamma).properties(
+                title=f"MM Gamma Exposure Profile - {COIN}",
+                height=350
+            ).interactive()
+            
+            st.altair_chart(gamma_chart_final, use_container_width=True, theme="streamlit")
+            
+            # Add gamma interpretation
+            if not market_wide_delta_df.empty:
+                # Find the closest price scenario to current spot
+                market_wide_delta_df['price_diff'] = abs(market_wide_delta_df['spot_price_scenario'] - current_spot_price)
+                closest_row = market_wide_delta_df.loc[market_wide_delta_df['price_diff'].idxmin()]
+                current_gamma = closest_row['gamma_exposure']
+                gamma_effect = "ACCELERATION" if current_gamma < 0 else "DECELERATION" if current_gamma > 0 else "NEUTRAL"
+                st.info(f"**Current Gamma Exposure**: {current_gamma:,.0f} {COIN} | **Effect**: {gamma_effect} | **Interpretation**: Price moves will {'accelerate' if current_gamma < 0 else 'decelerate' if current_gamma > 0 else 'not affect'} MM hedging pressure")
 
     with col2_agg:
         all_mm_vega_profiles_dfs = [analyzer.get_mm_vega_profile_df() for analyzer in analyzers.values() if not analyzer.get_mm_vega_profile_df().empty]
