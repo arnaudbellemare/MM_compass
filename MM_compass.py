@@ -1287,11 +1287,13 @@ IV Rank (vs 30d): {f'{iv_rank:.2%}' if iv_rank is not None else 'Not calculable'
                         styles = [''] * len(row)
                         
                         # Check if premium is approximately 1% of spot price (0.8% to 1.2%)
-                        premium_pct = (row[prem_col_name] / current_spot_price) * 100
+                        # Premium is in ETH, spot price is in USD, so calculate percentage correctly
+                        premium_eth = row[prem_col_name]
+                        premium_pct = (premium_eth / 1.0) * 100  # Premium as % of 1 ETH
                         is_1pct_premium = 0.8 <= premium_pct <= 1.2
                         
-                        # Check if low delta
-                        is_low_delta = row['delta_bs'] < 0.30
+                        # Check if low delta (use absolute value for puts, regular for calls)
+                        is_low_delta = abs(row['delta_bs']) < 0.30
                         
                         if is_low_delta and is_1pct_premium:
                             # Both conditions: bright green
@@ -1368,7 +1370,9 @@ IV Rank (vs 30d): {f'{iv_rank:.2%}' if iv_rank is not None else 'Not calculable'
                             styles = [''] * len(row)
                             
                             # Check if premium is approximately 1% of spot price (0.8% to 1.2%)
-                            premium_pct = (row[prem_col_name_puts] / current_spot_price) * 100
+                            # Premium is in ETH, so calculate percentage correctly
+                            premium_eth = row[prem_col_name_puts]
+                            premium_pct = (premium_eth / 1.0) * 100  # Premium as % of 1 ETH
                             is_1pct_premium = 0.8 <= premium_pct <= 1.2
                             
                             # Check if low delta (use absolute value for puts)
