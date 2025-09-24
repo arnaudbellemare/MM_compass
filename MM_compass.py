@@ -357,8 +357,18 @@ def score_covered_call_candidate(option_data: pd.Series, current_spot_price: flo
     if max(rsi_24_hour, rsi_14_hour) > 65.0: rsi_adjustment = 1.15
     elif min(rsi_24_hour, rsi_14_hour) < 35.0: rsi_adjustment = 0.85
     score = weights.get('premium_pct_spot', 0) * premium_pct_spot * rsi_adjustment
-    delta = option_data['delta_bs']; target_delta_min = 0.20; target_delta_max = 0.80; ideal_delta = (target_delta_min + target_delta_max) / 2
-    if target_delta_min <= delta <= target_delta_max: score += weights.get('delta_target_proximity', 0) * max(0, (1 - abs(delta - ideal_delta) / (ideal_delta - target_delta_min))) * 100
+    delta = option_data['delta_bs']; target_delta_min = 0.20; target_delta_max = 0.80
+    if target_delta_min <= delta <= target_delta_max:
+        # Give higher scores to lower deltas (further OTM options)
+        # Delta < 0.30 gets bonus score, with 0.15-0.25 being ideal
+        if delta < 0.30:
+            # Bonus for low delta options (further OTM)
+            delta_bonus = (0.30 - delta) / 0.30 * 50  # Up to 50 point bonus
+            score += weights.get('delta_target_proximity', 0) * (100 + delta_bonus)
+        else:
+            # Standard scoring for higher delta options
+            ideal_delta = (target_delta_min + target_delta_max) / 2
+            score += weights.get('delta_target_proximity', 0) * max(0, (1 - abs(delta - ideal_delta) / (ideal_delta - target_delta_min))) * 100
     else: return -float('inf')
     theta_daily_val = option_data['theta_bs_daily_usd']
     if theta_daily_val < 0: score += weights.get('theta_benefit_daily_usd', 0) * (-theta_daily_val) * 100
@@ -1193,6 +1203,7 @@ IV Rank (vs 30d): {f'{iv_rank:.2%}' if iv_rank is not None else 'Not calculable'
                 top_cc = cc_candidates.sort_values('score', ascending=False).head(CC_FINDER_TOP_N_OPTIONS)
                 if not top_cc.empty:
                     st.markdown("**Top Covered Call Candidates**")
+                    st.caption("💡 **Scoring Note**: Options with delta < 0.30 (further out-of-the-money) receive bonus points and are highlighted in green. Lower delta options typically offer better risk/reward for covered calls.")
                     
                     prem_col_name = f'Prem({COIN})'
                     theta_col_name = 'Theta(USD)'
@@ -1223,7 +1234,20 @@ IV Rank (vs 30d): {f'{iv_rank:.2%}' if iv_rank is not None else 'Not calculable'
                     # Handle NaN values in score column to prevent RuntimeWarning in background_gradient
                     styled_df = display_df_iv_fixed.copy()
                     styled_df['score'] = styled_df['score'].fillna(0)  # Replace NaN scores with 0
-                    st.dataframe(styled_df.style.format(format_dict).background_gradient(subset=['score'], cmap='Greens'))
+                    
+                    # Create styled dataframe with highlighting for low delta options
+                    def highlight_low_delta(row):
+                        """Highlight rows with delta < 0.30 in green"""
+                        if row['delta_bs'] < 0.30:
+                            return ['background-color: #d4edda'] * len(row)  # Light green
+                        return [''] * len(row)
+                    
+                    styled_table = (styled_df.style
+                                  .format(format_dict)
+                                  .background_gradient(subset=['score'], cmap='Greens')
+                                  .apply(highlight_low_delta, axis=1))
+                    
+                    st.dataframe(styled_table)
                 else: st.warning("No covered call candidates met the scoring criteria.")
             else: st.warning(f"No OTM calls found to analyze for covered calls on {COIN}.")
 
