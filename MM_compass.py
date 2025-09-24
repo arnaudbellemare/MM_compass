@@ -1244,9 +1244,9 @@ IV Rank (vs 30d): {f'{iv_rank:.2%}' if iv_rank is not None else 'Not calculable'
                     st.markdown("**Top Covered Call Candidates**")
                     st.caption("""
                     💡 **Highlighting Guide**: 
-                    - 🟢 **Bright Green**: Delta < 0.30 AND premium ~1% of spot price (ideal candidates)
-                    - 🟢 **Light Green**: Delta < 0.30 only (safer strikes)
-                    - 🔵 **Light Blue**: Premium ~1% of spot price only (good premium)
+                    - 🟢 **Bold Green Text**: Delta < 0.30 AND premium ~1% of spot price (ideal candidates)
+                    - 🟢 **Green Text**: Delta < 0.30 only (safer strikes)
+                    - 🔵 **Blue Text**: Premium ~1% of spot price only (good premium)
                     
                     **Scoring**: Delta < 0.30 options receive bonus points for better risk/reward.
                     """)
@@ -1296,14 +1296,14 @@ IV Rank (vs 30d): {f'{iv_rank:.2%}' if iv_rank is not None else 'Not calculable'
                         is_low_delta = abs(row['delta_bs']) < 0.30
                         
                         if is_low_delta and is_1pct_premium:
-                            # Both conditions: bright green
-                            return ['background-color: #28a745'] * len(row)
+                            # Both conditions: bright green text
+                            return ['color: #28a745; font-weight: bold'] * len(row)
                         elif is_low_delta:
-                            # Low delta only: light green
-                            return ['background-color: #d4edda'] * len(row)
+                            # Low delta only: green text
+                            return ['color: #28a745'] * len(row)
                         elif is_1pct_premium:
-                            # 1% premium only: light blue
-                            return ['background-color: #cce7ff'] * len(row)
+                            # 1% premium only: blue text
+                            return ['color: #007bff'] * len(row)
                         
                         return styles
                     
@@ -1328,9 +1328,9 @@ IV Rank (vs 30d): {f'{iv_rank:.2%}' if iv_rank is not None else 'Not calculable'
                         💡 **Cash-Secured Put Strategy**: Sell puts at strikes below current price to collect premium and potentially buy at lower cost.
                         
                         **Highlighting Guide**: 
-                        - 🟢 **Bright Green**: Delta < 0.30 AND premium ~1% of spot price (ideal candidates)
-                        - 🟢 **Light Green**: Delta < 0.30 only (safer strikes)
-                        - 🔵 **Light Blue**: Premium ~1% of spot price only (good premium)
+                        - 🟢 **Bold Green Text**: Delta < 0.30 AND premium ~1% of spot price (ideal candidates)
+                        - 🟢 **Green Text**: Delta < 0.30 only (safer strikes)
+                        - 🔵 **Blue Text**: Premium ~1% of spot price only (good premium)
                         
                         **Scoring**: Delta < 0.30 options receive bonus points for better risk/reward.
                         """)
@@ -1379,14 +1379,14 @@ IV Rank (vs 30d): {f'{iv_rank:.2%}' if iv_rank is not None else 'Not calculable'
                             is_low_delta = abs(row['delta_bs']) < 0.30
                             
                             if is_low_delta and is_1pct_premium:
-                                # Both conditions: bright green
-                                return ['background-color: #28a745'] * len(row)
+                                # Both conditions: bright green text
+                                return ['color: #28a745; font-weight: bold'] * len(row)
                             elif is_low_delta:
-                                # Low delta only: light green
-                                return ['background-color: #d4edda'] * len(row)
+                                # Low delta only: green text
+                                return ['color: #28a745'] * len(row)
                             elif is_1pct_premium:
-                                # 1% premium only: light blue
-                                return ['background-color: #cce7ff'] * len(row)
+                                # 1% premium only: blue text
+                                return ['color: #007bff'] * len(row)
                             
                             return styles
                         
