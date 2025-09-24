@@ -357,7 +357,7 @@ def score_covered_call_candidate(option_data: pd.Series, current_spot_price: flo
     if max(rsi_24_hour, rsi_14_hour) > 65.0: rsi_adjustment = 1.15
     elif min(rsi_24_hour, rsi_14_hour) < 35.0: rsi_adjustment = 0.85
     score = weights.get('premium_pct_spot', 0) * premium_pct_spot * rsi_adjustment
-    delta = option_data['delta_bs']; target_delta_min = 0.15; target_delta_max = 0.35; ideal_delta = (target_delta_min + target_delta_max) / 2
+    delta = option_data['delta_bs']; target_delta_min = 0.20; target_delta_max = 0.80; ideal_delta = (target_delta_min + target_delta_max) / 2
     if target_delta_min <= delta <= target_delta_max: score += weights.get('delta_target_proximity', 0) * max(0, (1 - abs(delta - ideal_delta) / (ideal_delta - target_delta_min))) * 100
     else: return -float('inf')
     theta_daily_val = option_data['theta_bs_daily_usd']
@@ -1206,6 +1206,14 @@ IV Rank (vs 30d): {f'{iv_rank:.2%}' if iv_rank is not None else 'Not calculable'
                     display_cols = ['instrument_name', 'strike', 'DTE', prem_col_name, 'iv_api', 'delta_bs', theta_col_name, 'P(ITM)', 'AnnYield%', 'Cushion%', 'open_interest', 'score']
                     display_df = top_cc[display_cols]
                     
+                    # Fix IV display by converting percentage values to decimal for formatting
+                    display_df_iv_fixed = display_df.copy()
+                    if 'iv_api' in display_df_iv_fixed.columns:
+                        # Convert IV from percentage back to decimal for proper display
+                        display_df_iv_fixed['iv_api'] = display_df_iv_fixed['iv_api'].apply(
+                            lambda x: x / 100.0 if x > 1.0 else x
+                        )
+                    
                     format_dict = {
                         'strike': '{:,.0f}', 'DTE': '{:.1f}', prem_col_name: '{:.6f}', 
                         'iv_api': '{:.1%}', 'delta_bs': '{:.3f}', theta_col_name: '{:,.2f}', 
@@ -1213,7 +1221,7 @@ IV Rank (vs 30d): {f'{iv_rank:.2%}' if iv_rank is not None else 'Not calculable'
                         'open_interest': '{:.0f}', 'score': '{:,.2f}'
                     }
                     # Handle NaN values in score column to prevent RuntimeWarning in background_gradient
-                    styled_df = display_df.copy()
+                    styled_df = display_df_iv_fixed.copy()
                     styled_df['score'] = styled_df['score'].fillna(0)  # Replace NaN scores with 0
                     st.dataframe(styled_df.style.format(format_dict).background_gradient(subset=['score'], cmap='Greens'))
                 else: st.warning("No covered call candidates met the scoring criteria.")
