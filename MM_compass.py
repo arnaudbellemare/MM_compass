@@ -357,6 +357,10 @@ def score_covered_call_candidate(option_data: pd.Series, current_spot_price: flo
     if max(rsi_24_hour, rsi_14_hour) > 65.0: rsi_adjustment = 1.15
     elif min(rsi_24_hour, rsi_14_hour) < 35.0: rsi_adjustment = 0.85
     score = weights.get('premium_pct_spot', 0) * premium_pct_spot * rsi_adjustment
+    
+    # Bonus for options with premium around 1% of spot price (0.8% to 1.2%)
+    if 0.8 <= premium_pct_spot <= 1.2:
+        score += weights.get('premium_pct_spot', 0) * 20  # 20 point bonus for ideal premium range
     delta = option_data['delta_bs']; target_delta_min = 0.20; target_delta_max = 0.80
     if target_delta_min <= delta <= target_delta_max:
         # Give higher scores to lower deltas (further OTM options)
@@ -1203,7 +1207,14 @@ IV Rank (vs 30d): {f'{iv_rank:.2%}' if iv_rank is not None else 'Not calculable'
                 top_cc = cc_candidates.sort_values('score', ascending=False).head(CC_FINDER_TOP_N_OPTIONS)
                 if not top_cc.empty:
                     st.markdown("**Top Covered Call Candidates**")
-                    st.caption("💡 **Scoring Note**: Options with delta < 0.30 (further out-of-the-money) receive bonus points and are highlighted in green. Lower delta options typically offer better risk/reward for covered calls.")
+                    st.caption("""
+                    💡 **Highlighting Guide**: 
+                    - 🟢 **Bright Green**: Delta < 0.30 AND premium ~1% of spot price (ideal candidates)
+                    - 🟢 **Light Green**: Delta < 0.30 only (safer strikes)
+                    - 🔵 **Light Blue**: Premium ~1% of spot price only (good premium)
+                    
+                    **Scoring**: Delta < 0.30 options receive bonus points for better risk/reward.
+                    """)
                     
                     prem_col_name = f'Prem({COIN})'
                     theta_col_name = 'Theta(USD)'
@@ -1235,17 +1246,34 @@ IV Rank (vs 30d): {f'{iv_rank:.2%}' if iv_rank is not None else 'Not calculable'
                     styled_df = display_df_iv_fixed.copy()
                     styled_df['score'] = styled_df['score'].fillna(0)  # Replace NaN scores with 0
                     
-                    # Create styled dataframe with highlighting for low delta options
-                    def highlight_low_delta(row):
-                        """Highlight rows with delta < 0.30 in green"""
-                        if row['delta_bs'] < 0.30:
-                            return ['background-color: #d4edda'] * len(row)  # Light green
-                        return [''] * len(row)
+                    # Create styled dataframe with highlighting for low delta and 1% premium options
+                    def highlight_preferred_options(row):
+                        """Highlight rows with delta < 0.30 or premium ~1% of spot price"""
+                        styles = [''] * len(row)
+                        
+                        # Check if premium is approximately 1% of spot price (0.8% to 1.2%)
+                        premium_pct = (row[prem_col_name] / current_spot_price) * 100
+                        is_1pct_premium = 0.8 <= premium_pct <= 1.2
+                        
+                        # Check if low delta
+                        is_low_delta = row['delta_bs'] < 0.30
+                        
+                        if is_low_delta and is_1pct_premium:
+                            # Both conditions: bright green
+                            return ['background-color: #28a745'] * len(row)
+                        elif is_low_delta:
+                            # Low delta only: light green
+                            return ['background-color: #d4edda'] * len(row)
+                        elif is_1pct_premium:
+                            # 1% premium only: light blue
+                            return ['background-color: #cce7ff'] * len(row)
+                        
+                        return styles
                     
                     styled_table = (styled_df.style
                                   .format(format_dict)
                                   .background_gradient(subset=['score'], cmap='Greens')
-                                  .apply(highlight_low_delta, axis=1))
+                                  .apply(highlight_preferred_options, axis=1))
                     
                     st.dataframe(styled_table)
                 else: st.warning("No covered call candidates met the scoring criteria.")
