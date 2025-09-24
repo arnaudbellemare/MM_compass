@@ -1122,7 +1122,12 @@ if __name__ == "__main__":
             st.write("Raw data:")
             st.dataframe(term_structure_df)
             st.write("Formatted data:")
-            st.dataframe(term_structure_df.style.format({"atm_iv": "{:.2%}", "iv_25d_call": "{:.2%}", "iv_25d_put": "{:.2%}", "skew_rr_vol_diff": "{:.2%}"}))
+            # Handle NaN values to prevent RuntimeWarning in styling
+            formatted_df = term_structure_df.copy()
+            for col in ["atm_iv", "iv_25d_call", "iv_25d_put", "skew_rr_vol_diff"]:
+                if col in formatted_df.columns:
+                    formatted_df[col] = formatted_df[col].fillna(0)  # Replace NaN with 0 for formatting
+            st.dataframe(formatted_df.style.format({"atm_iv": "{:.2%}", "iv_25d_call": "{:.2%}", "iv_25d_put": "{:.2%}", "skew_rr_vol_diff": "{:.2%}"}))
 
     st.subheader(f"💡 Strategic Insights for {COIN}")
     with st.spinner("Running final strategic analysis..."):
@@ -1195,7 +1200,10 @@ IV Rank (vs 30d): {f'{iv_rank:.2%}' if iv_rank is not None else 'Not calculable'
                         'P(ITM)': '{:.3f}', 'AnnYield%': '{:,.2f}', 'Cushion%': '{:.2f}', 
                         'open_interest': '{:.0f}', 'score': '{:,.2f}'
                     }
-                    st.dataframe(display_df.style.format(format_dict).background_gradient(subset=['score'], cmap='Greens'))
+                    # Handle NaN values in score column to prevent RuntimeWarning in background_gradient
+                    styled_df = display_df.copy()
+                    styled_df['score'] = styled_df['score'].fillna(0)  # Replace NaN scores with 0
+                    st.dataframe(styled_df.style.format(format_dict).background_gradient(subset=['score'], cmap='Greens'))
                 else: st.warning("No covered call candidates met the scoring criteria.")
             else: st.warning(f"No OTM calls found to analyze for covered calls on {COIN}.")
 
