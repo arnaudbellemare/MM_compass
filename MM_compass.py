@@ -1046,12 +1046,32 @@ if __name__ == "__main__":
             
             # Add gamma interpretation
             if not market_wide_delta_df.empty:
+                # Analyze the gamma exposure curve characteristics
+                gamma_values = market_wide_delta_df['gamma_exposure']
+                gamma_min = gamma_values.min()
+                gamma_max = gamma_values.max()
+                gamma_range = gamma_max - gamma_min
+                
                 # Find the closest price scenario to current spot
                 market_wide_delta_df['price_diff'] = abs(market_wide_delta_df['spot_price_scenario'] - current_spot_price)
                 closest_row = market_wide_delta_df.loc[market_wide_delta_df['price_diff'].idxmin()]
                 current_gamma = closest_row['gamma_exposure']
-                gamma_effect = "ACCELERATION" if current_gamma < 0 else "DECELERATION" if current_gamma > 0 else "NEUTRAL"
-                st.info(f"**Current Gamma Exposure**: {current_gamma:,.0f} {COIN} | **Effect**: {gamma_effect} | **Interpretation**: Price moves will {'accelerate' if current_gamma < 0 else 'decelerate' if current_gamma > 0 else 'not affect'} MM hedging pressure")
+                
+                # Determine overall gamma profile characteristics
+                if gamma_range < 1e-6:  # Essentially flat
+                    profile_type = "FLAT"
+                    interpretation = "Gamma exposure is constant across price scenarios - no acceleration effects"
+                elif gamma_max < 0:  # All negative (acceleration)
+                    profile_type = "NEGATIVE"
+                    interpretation = "MMs are short gamma across all price scenarios - price moves will accelerate"
+                elif gamma_min > 0:  # All positive (deceleration)
+                    profile_type = "POSITIVE" 
+                    interpretation = "MMs are long gamma across all price scenarios - price moves will decelerate"
+                else:  # Mixed (crosses zero)
+                    profile_type = "MIXED"
+                    interpretation = "Gamma exposure changes sign across price scenarios - acceleration effects vary"
+                
+                st.info(f"**Gamma Profile**: {profile_type} | **Range**: {gamma_min:,.0f} to {gamma_max:,.0f} {COIN} | **Current**: {current_gamma:,.0f} {COIN} | **Interpretation**: {interpretation}")
 
     with col2_agg:
         all_mm_vega_profiles_dfs = [analyzer.get_mm_vega_profile_df() for analyzer in analyzers.values() if not analyzer.get_mm_vega_profile_df().empty]
