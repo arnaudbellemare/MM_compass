@@ -1108,7 +1108,11 @@ if __name__ == "__main__":
     st.header("Global & Strategic Analysis")
     term_structure_data = []
     for analyzer in analyzers.values():
-        if not analyzer.get_analysis_df().empty and analyzer.smile_parameters:
+        # Filter out 0 DTE (expired) options from compass
+        if (not analyzer.get_analysis_df().empty and 
+            analyzer.smile_parameters and 
+            analyzer.current_ttm is not None and 
+            analyzer.current_ttm > 0):  # Exclude 0 DTE options
             term_structure_data.append({"expiry_date": analyzer.expiry_str_url, "ttm_years": analyzer.current_ttm, "ttm_days": analyzer.current_ttm * 365.25, **analyzer.smile_parameters})
     if term_structure_data:
         term_structure_df = pd.DataFrame(term_structure_data).sort_values("ttm_years").reset_index(drop=True)
