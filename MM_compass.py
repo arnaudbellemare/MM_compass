@@ -328,7 +328,9 @@ def get_atm_iv_and_hist_ivs(all_instruments: List[Dict], spot_price: float, now_
             if dte is None or not (abs(dte - target_dte) <= dte_tolerance): continue
             try:
                 strike = float(name_parts[2]); iv_val = float(instr.get('iv'))
-                processed_iv = iv_val / 100.0 if iv_val > 1.5 else iv_val
+                # Deribit returns IV as percentage (e.g., 80.43 for 80.43%)
+                # Convert to decimal if it looks like a percentage (> 1.0)
+                processed_iv = iv_val / 100.0 if iv_val > 1.0 else iv_val
                 if processed_iv > 0: candidate_options.append({'strike': strike, 'iv': processed_iv, 'spot_diff_abs': abs(strike - spot_price), 'dte_diff_abs': abs(dte - target_dte), 'dte': dte})
             except (ValueError, TypeError): continue
         if not candidate_options and dte_tolerance < max_tolerance: dte_tolerance += 7
@@ -411,6 +413,57 @@ def plot_market_wide_delta_profile(df: pd.DataFrame, current_spot: float, coin: 
 
     chart = (gradient_area + spot_rule).properties(
         title=f"Market-Wide MM Delta Hedging Profile - {coin}",
+        height=400
+    ).interactive()
+
+    st.altair_chart(chart, use_container_width=True, theme="streamlit")
+
+def calculate_public_positioning_profile(analyzers: Dict[str, 'ExpiryVegaAnalyzer']) -> pd.DataFrame:
+    """Calculate public positioning by inverting MM positioning (Short is Long concept)."""
+    all_profiles = [analyzer.get_mm_delta_hedging_profile_df() for analyzer in analyzers.values()]
+    valid_profiles = [df for df in all_profiles if not df.empty and 'spot_price_scenario' in df.columns]
+    if not valid_profiles: return pd.DataFrame()
+    
+    # Aggregate MM profiles
+    mm_profile = pd.concat(valid_profiles).groupby('spot_price_scenario')['required_mm_hedge_coin'].sum().reset_index()
+    
+    # Invert MM positioning to get public positioning
+    # MM needs to hedge = -Public position
+    mm_profile['public_position_coin'] = -mm_profile['required_mm_hedge_coin']
+    
+    return mm_profile
+
+def plot_public_positioning_profile(df: pd.DataFrame, current_spot: float, coin: str):
+    """Plots the public positioning profile (inverse of MM positioning)."""
+    if df.empty:
+        st.info("Public Positioning data not available.")
+        return
+
+    st.markdown(f"#### Public Positioning Profile - {coin}")
+    st.caption("*Inverse of MM positioning - shows where the public is positioned*")
+
+    # Create gradient based on positioning direction
+    gradient_area = alt.Chart(df).mark_area(
+        line={'color':'darkgreen', 'size': 2.5},
+        opacity=0.7,
+        color=alt.Gradient(
+            gradient='linear',
+            stops=[alt.GradientStop(color='lightgreen', offset=0), alt.GradientStop(color='white', offset=0.5), alt.GradientStop(color='lightcoral', offset=1)],
+            x1=1, x2=1, y1=1, y2=0
+        )
+    ).encode(
+        x=alt.X('spot_price_scenario:Q', title='Spot Price Scenario ($)', axis=alt.Axis(format='$,.0f', labelAngle=0)),
+        y=alt.Y('public_position_coin:Q', title=f'Public Position ({coin})', axis=alt.Axis(format=",.1f")),
+        tooltip=[
+            alt.Tooltip('spot_price_scenario:Q', format='$,.0f', title='Spot Scenario'),
+            alt.Tooltip('public_position_coin:Q', format='.2f', title=f'Public Position ({coin})')
+        ]
+    )
+
+    spot_rule = alt.Chart(pd.DataFrame({'spot': [current_spot]})).mark_rule(color='blue', strokeDash=[3, 3], size=1.5).encode(x='spot:Q')
+
+    chart = (gradient_area + spot_rule).properties(
+        title=f"Public Positioning Profile - {coin}",
         height=400
     ).interactive()
 
@@ -790,6 +843,10 @@ if __name__ == "__main__":
     with col1_agg:
         market_wide_delta_df = calculate_market_wide_delta_profile(analyzers)
         plot_market_wide_delta_profile(market_wide_delta_df, current_spot_price, COIN)
+        
+        # Add public positioning chart below MM delta profile
+        public_positioning_df = calculate_public_positioning_profile(analyzers)
+        plot_public_positioning_profile(public_positioning_df, current_spot_price, COIN)
 
     with col2_agg:
         all_mm_vega_profiles_dfs = [analyzer.get_mm_vega_profile_df() for analyzer in analyzers.values() if not analyzer.get_mm_vega_profile_df().empty]
