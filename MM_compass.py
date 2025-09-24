@@ -473,7 +473,7 @@ def plot_market_wide_delta_profile(df: pd.DataFrame, current_spot: float, coin: 
         strokeWidth=3
     ).encode(
         x=alt.X('spot_price_scenario:Q', title='Spot Price Scenario ($)', axis=alt.Axis(format='$,.0f', labelAngle=0)),
-        y=alt.Y('required_mm_hedge_coin:Q', title=f'MM Delta Hedge Required ({coin})', axis=alt.Axis(format=",.0f")),
+        y=alt.Y('required_mm_hedge_coin:Q', title=f'MM Delta Hedge Required ({coin})', axis=alt.Axis(format=",.0f"), scale=alt.Scale(zero=False)),
         tooltip=[
             alt.Tooltip('spot_price_scenario:Q', format='$,.0f', title='Spot Price'),
             alt.Tooltip('required_mm_hedge_coin:Q', format=',.0f', title=f'MM Hedge Required ({coin})'),
@@ -486,20 +486,13 @@ def plot_market_wide_delta_profile(df: pd.DataFrame, current_spot: float, coin: 
         size=50
     ).encode(
         x=alt.X('spot_price_scenario:Q', title='Spot Price Scenario ($)', axis=alt.Axis(format='$,.0f', labelAngle=0)),
-        y=alt.Y('required_mm_hedge_coin:Q', title=f'MM Delta Hedge Required ({coin})', axis=alt.Axis(format=",.0f")),
+        y=alt.Y('required_mm_hedge_coin:Q', title=f'MM Delta Hedge Required ({coin})', axis=alt.Axis(format=",.0f"), scale=alt.Scale(zero=False)),
         tooltip=[
             alt.Tooltip('spot_price_scenario:Q', format='$,.0f', title='Spot Price'),
             alt.Tooltip('required_mm_hedge_coin:Q', format=',.0f', title=f'MM Hedge Required ({coin})'),
             alt.Tooltip('gamma_exposure:Q', format=',.0f', title='Gamma Exposure')
         ]
     )
-
-    # Add zero line for reference
-    zero_line = alt.Chart(pd.DataFrame({'y': [0]})).mark_rule(
-        stroke='gray', 
-        strokeDash=[2, 2], 
-        strokeWidth=1
-    ).encode(y='y')
 
     # Current spot price line
     spot_rule = alt.Chart(pd.DataFrame({'spot': [current_spot]})).mark_rule(
@@ -509,7 +502,7 @@ def plot_market_wide_delta_profile(df: pd.DataFrame, current_spot: float, coin: 
     ).encode(x='spot:Q')
 
     # Combine all elements
-    chart = (zero_line + line_chart + point_chart + spot_rule).properties(
+    chart = (line_chart + point_chart + spot_rule).properties(
         title=f"MM Delta Sensitivity Profile - {coin}",
         height=400
     ).interactive()
@@ -553,7 +546,7 @@ def plot_public_positioning_profile(df: pd.DataFrame, current_spot: float, coin:
         strokeWidth=3
     ).encode(
         x=alt.X('spot_price_scenario:Q', title='Spot Price Scenario ($)', axis=alt.Axis(format='$,.0f', labelAngle=0)),
-        y=alt.Y('public_position_coin:Q', title=f'Public Net Position ({coin})', axis=alt.Axis(format=",.0f")),
+        y=alt.Y('public_position_coin:Q', title=f'Public Net Position ({coin})', axis=alt.Axis(format=",.0f"), scale=alt.Scale(zero=False)),
         tooltip=[
             alt.Tooltip('spot_price_scenario:Q', format='$,.0f', title='Spot Price'),
             alt.Tooltip('public_position_coin:Q', format=',.0f', title=f'Public Position ({coin})'),
@@ -566,20 +559,13 @@ def plot_public_positioning_profile(df: pd.DataFrame, current_spot: float, coin:
         size=50
     ).encode(
         x=alt.X('spot_price_scenario:Q', title='Spot Price Scenario ($)', axis=alt.Axis(format='$,.0f', labelAngle=0)),
-        y=alt.Y('public_position_coin:Q', title=f'Public Net Position ({coin})', axis=alt.Axis(format=",.0f")),
+        y=alt.Y('public_position_coin:Q', title=f'Public Net Position ({coin})', axis=alt.Axis(format=",.0f"), scale=alt.Scale(zero=False)),
         tooltip=[
             alt.Tooltip('spot_price_scenario:Q', format='$,.0f', title='Spot Price'),
             alt.Tooltip('public_position_coin:Q', format=',.0f', title=f'Public Position ({coin})'),
             alt.Tooltip('public_gamma_exposure:Q', format=',.0f', title='Public Gamma Exposure')
         ]
     )
-
-    # Add zero line for reference
-    zero_line = alt.Chart(pd.DataFrame({'y': [0]})).mark_rule(
-        stroke='gray', 
-        strokeDash=[2, 2], 
-        strokeWidth=1
-    ).encode(y='y')
 
     # Current spot price line
     spot_rule = alt.Chart(pd.DataFrame({'spot': [current_spot]})).mark_rule(
@@ -589,7 +575,7 @@ def plot_public_positioning_profile(df: pd.DataFrame, current_spot: float, coin:
     ).encode(x='spot:Q')
 
     # Combine all elements
-    chart = (zero_line + line_chart + point_chart + spot_rule).properties(
+    chart = (line_chart + point_chart + spot_rule).properties(
         title=f"Public Positioning Sensitivity - {coin}",
         height=400
     ).interactive()
@@ -1000,18 +986,12 @@ if __name__ == "__main__":
                 strokeWidth=3
             ).encode(
                 x=alt.X('spot_price_scenario:Q', title='Spot Price Scenario ($)', axis=alt.Axis(format='$,.0f', labelAngle=0)),
-                y=alt.Y('gamma_exposure:Q', title=f'MM Gamma Exposure ({COIN})', axis=alt.Axis(format=",.0f")),
+                y=alt.Y('gamma_exposure:Q', title=f'MM Gamma Exposure ({COIN})', axis=alt.Axis(format=",.0f"), scale=alt.Scale(zero=False)),
                 tooltip=[
                     alt.Tooltip('spot_price_scenario:Q', format='$,.0f', title='Spot Price'),
                     alt.Tooltip('gamma_exposure:Q', format=',.0f', title=f'Gamma Exposure ({COIN})')
                 ]
             )
-            
-            zero_line_gamma = alt.Chart(pd.DataFrame({'y': [0]})).mark_rule(
-                stroke='gray', 
-                strokeDash=[2, 2], 
-                strokeWidth=1
-            ).encode(y='y')
             
             spot_rule_gamma = alt.Chart(pd.DataFrame({'spot': [current_spot_price]})).mark_rule(
                 color='blue', 
@@ -1019,7 +999,7 @@ if __name__ == "__main__":
                 strokeWidth=2
             ).encode(x='spot:Q')
             
-            gamma_chart_final = (zero_line_gamma + gamma_chart + spot_rule_gamma).properties(
+            gamma_chart_final = (gamma_chart + spot_rule_gamma).properties(
                 title=f"MM Gamma Exposure Profile - {COIN}",
                 height=350
             ).interactive()
