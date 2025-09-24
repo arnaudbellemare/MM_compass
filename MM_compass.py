@@ -469,11 +469,21 @@ def plot_market_wide_delta_profile(df: pd.DataFrame, current_spot: float, coin: 
 
     # Create a line chart instead of area chart for better visibility of the curve
     line_chart = alt.Chart(df).mark_line(
-        stroke='darkred',
-        strokeWidth=3,
-        point=True,
-        pointSize=50,
-        pointColor='darkred'
+        color='darkred',
+        strokeWidth=3
+    ).encode(
+        x=alt.X('spot_price_scenario:Q', title='Spot Price Scenario ($)', axis=alt.Axis(format='$,.0f', labelAngle=0)),
+        y=alt.Y('required_mm_hedge_coin:Q', title=f'MM Delta Hedge Required ({coin})', axis=alt.Axis(format=",.0f")),
+        tooltip=[
+            alt.Tooltip('spot_price_scenario:Q', format='$,.0f', title='Spot Price'),
+            alt.Tooltip('required_mm_hedge_coin:Q', format=',.0f', title=f'MM Hedge Required ({coin})'),
+            alt.Tooltip('gamma_exposure:Q', format=',.0f', title='Gamma Exposure')
+        ]
+    )
+    
+    point_chart = alt.Chart(df).mark_point(
+        color='darkred',
+        size=50
     ).encode(
         x=alt.X('spot_price_scenario:Q', title='Spot Price Scenario ($)', axis=alt.Axis(format='$,.0f', labelAngle=0)),
         y=alt.Y('required_mm_hedge_coin:Q', title=f'MM Delta Hedge Required ({coin})', axis=alt.Axis(format=",.0f")),
@@ -499,7 +509,7 @@ def plot_market_wide_delta_profile(df: pd.DataFrame, current_spot: float, coin: 
     ).encode(x='spot:Q')
 
     # Combine all elements
-    chart = (zero_line + line_chart + spot_rule).properties(
+    chart = (zero_line + line_chart + point_chart + spot_rule).properties(
         title=f"MM Delta Sensitivity Profile - {coin}",
         height=400
     ).interactive()
@@ -539,11 +549,21 @@ def plot_public_positioning_profile(df: pd.DataFrame, current_spot: float, coin:
 
     # Create a line chart showing public positioning sensitivity
     line_chart = alt.Chart(df).mark_line(
-        stroke='darkgreen',
-        strokeWidth=3,
-        point=True,
-        pointSize=50,
-        pointColor='darkgreen'
+        color='darkgreen',
+        strokeWidth=3
+    ).encode(
+        x=alt.X('spot_price_scenario:Q', title='Spot Price Scenario ($)', axis=alt.Axis(format='$,.0f', labelAngle=0)),
+        y=alt.Y('public_position_coin:Q', title=f'Public Net Position ({coin})', axis=alt.Axis(format=",.0f")),
+        tooltip=[
+            alt.Tooltip('spot_price_scenario:Q', format='$,.0f', title='Spot Price'),
+            alt.Tooltip('public_position_coin:Q', format=',.0f', title=f'Public Position ({coin})'),
+            alt.Tooltip('public_gamma_exposure:Q', format=',.0f', title='Public Gamma Exposure')
+        ]
+    )
+    
+    point_chart = alt.Chart(df).mark_point(
+        color='darkgreen',
+        size=50
     ).encode(
         x=alt.X('spot_price_scenario:Q', title='Spot Price Scenario ($)', axis=alt.Axis(format='$,.0f', labelAngle=0)),
         y=alt.Y('public_position_coin:Q', title=f'Public Net Position ({coin})', axis=alt.Axis(format=",.0f")),
@@ -569,7 +589,7 @@ def plot_public_positioning_profile(df: pd.DataFrame, current_spot: float, coin:
     ).encode(x='spot:Q')
 
     # Combine all elements
-    chart = (zero_line + line_chart + spot_rule).properties(
+    chart = (zero_line + line_chart + point_chart + spot_rule).properties(
         title=f"Public Positioning Sensitivity - {coin}",
         height=400
     ).interactive()
@@ -976,11 +996,8 @@ if __name__ == "__main__":
             st.caption("*Shows acceleration effects - how hedge requirements change as price moves*")
             
             gamma_chart = alt.Chart(market_wide_delta_df).mark_line(
-                stroke='purple',
-                strokeWidth=3,
-                point=True,
-                pointSize=50,
-                pointColor='purple'
+                color='purple',
+                strokeWidth=3
             ).encode(
                 x=alt.X('spot_price_scenario:Q', title='Spot Price Scenario ($)', axis=alt.Axis(format='$,.0f', labelAngle=0)),
                 y=alt.Y('gamma_exposure:Q', title=f'MM Gamma Exposure ({COIN})', axis=alt.Axis(format=",.0f")),
@@ -1059,6 +1076,10 @@ if __name__ == "__main__":
         term_structure_df = pd.DataFrame(term_structure_data).sort_values("ttm_years").reset_index(drop=True)
         plot_enhanced_compass(term_structure_df)
         with st.expander("Show Volatility Term Structure Data"):
+            # Debug: Show raw values first
+            st.write("Raw data:")
+            st.dataframe(term_structure_df)
+            st.write("Formatted data:")
             st.dataframe(term_structure_df.style.format({"atm_iv": "{:.2%}", "iv_25d_call": "{:.2%}", "iv_25d_put": "{:.2%}", "skew_rr_vol_diff": "{:.2%}"}))
 
     st.subheader(f"💡 Strategic Insights for {COIN}")
