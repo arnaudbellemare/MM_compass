@@ -352,7 +352,9 @@ def score_cash_secured_put_candidate(option_data: pd.Series, current_spot_price:
     if not all(col in option_data.index and pd.notna(option_data[col]) for col in required_cols) or current_spot_price <= 0: return -float('inf')
     if weights is None: weights = {'premium_pct_spot': 0.40, 'delta_target_proximity': 0.30, 'theta_benefit_daily_usd': 0.20}
     premium = option_data['mark_price']; strike = option_data['strike']
-    if strike >= current_spot_price or option_data['option_type'].upper() != 'P' or premium <= 0: return -float('inf')
+    # Filter out options with DTE <= 0 (not tradeable)
+    dte_days = option_data['T_years'] * 365
+    if strike >= current_spot_price or option_data['option_type'].upper() != 'P' or premium <= 0 or dte_days <= 0: return -float('inf')
     premium_pct_spot = (premium / current_spot_price) * 100
     rsi_adjustment = 1.0
     if max(rsi_24_hour, rsi_14_hour) > 65.0: rsi_adjustment = 1.15  # Higher premium when bullish
@@ -386,7 +388,9 @@ def score_covered_call_candidate(option_data: pd.Series, current_spot_price: flo
     if not all(col in option_data.index and pd.notna(option_data[col]) for col in required_cols) or current_spot_price <= 0: return -float('inf')
     if weights is None: weights = {'premium_pct_spot': 0.40, 'delta_target_proximity': 0.30, 'theta_benefit_daily_usd': 0.20}
     premium = option_data['mark_price']; strike = option_data['strike']
-    if strike <= current_spot_price or option_data['option_type'].upper() != 'C' or premium <= 0: return -float('inf')
+    # Filter out options with DTE <= 0 (not tradeable)
+    dte_days = option_data['T_years'] * 365
+    if strike <= current_spot_price or option_data['option_type'].upper() != 'C' or premium <= 0 or dte_days <= 0: return -float('inf')
     premium_pct_spot = (premium / current_spot_price) * 100
     rsi_adjustment = 1.0
     if max(rsi_24_hour, rsi_14_hour) > 65.0: rsi_adjustment = 1.15
@@ -1236,7 +1240,9 @@ IV Rank (vs 30d): {f'{iv_rank:.2%}' if iv_rank is not None else 'Not calculable'
 
         all_options_df = pd.concat(all_results_dfs, ignore_index=True) if all_results_dfs else pd.DataFrame()
         if not all_options_df.empty:
-            cc_candidates = all_options_df[(all_options_df['option_type'] == 'C') & (all_options_df['strike'] > current_spot_price)].copy()
+            # Filter out options with DTE <= 0 (not tradeable)
+            tradeable_options = all_options_df[all_options_df['T_years'] * 365 > 0].copy()
+            cc_candidates = tradeable_options[(tradeable_options['option_type'] == 'C') & (tradeable_options['strike'] > current_spot_price)].copy()
             if not cc_candidates.empty:
                 cc_candidates['score'] = cc_candidates.apply(score_covered_call_candidate, axis=1, current_spot_price=current_spot_price, rsi_24_hour=latest_rsi_24h, rsi_14_hour=latest_rsi_14h)
                 top_cc = cc_candidates.sort_values('score', ascending=False).head(CC_FINDER_TOP_N_OPTIONS)
@@ -1318,7 +1324,9 @@ IV Rank (vs 30d): {f'{iv_rank:.2%}' if iv_rank is not None else 'Not calculable'
             
             # Add Cash-Secured Put Candidates Analysis
             if not all_options_df.empty:
-                put_candidates = all_options_df[(all_options_df['option_type'] == 'P') & (all_options_df['strike'] < current_spot_price)].copy()
+                # Filter out options with DTE <= 0 (not tradeable)
+                tradeable_options = all_options_df[all_options_df['T_years'] * 365 > 0].copy()
+                put_candidates = tradeable_options[(tradeable_options['option_type'] == 'P') & (tradeable_options['strike'] < current_spot_price)].copy()
                 if not put_candidates.empty:
                     put_candidates['score'] = put_candidates.apply(score_cash_secured_put_candidate, axis=1, current_spot_price=current_spot_price, rsi_24_hour=latest_rsi_24h, rsi_14_hour=latest_rsi_14h)
                     top_puts = put_candidates.sort_values('score', ascending=False).head(CC_FINDER_TOP_N_OPTIONS)
