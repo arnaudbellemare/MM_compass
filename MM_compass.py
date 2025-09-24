@@ -1107,13 +1107,25 @@ if __name__ == "__main__":
     st.markdown("---")
     st.header("Global & Strategic Analysis")
     term_structure_data = []
+    filtered_out_expiries = []
+    
     for analyzer in analyzers.values():
-        # Filter out 0 DTE (expired) options from compass
+        # Filter out expired options (DTE <= 0) from compass
         if (not analyzer.get_analysis_df().empty and 
             analyzer.smile_parameters and 
             analyzer.current_ttm is not None and 
-            analyzer.current_ttm > 0):  # Exclude 0 DTE options
+            analyzer.current_ttm > 0.001):  # Exclude options with DTE <= 1 day (0.001 years ≈ 0.37 days)
             term_structure_data.append({"expiry_date": analyzer.expiry_str_url, "ttm_years": analyzer.current_ttm, "ttm_days": analyzer.current_ttm * 365.25, **analyzer.smile_parameters})
+        elif analyzer.current_ttm is not None and analyzer.current_ttm <= 0.001:
+            # Track filtered out expiries for debugging
+            filtered_out_expiries.append(f"{analyzer.expiry_str_url} (DTE: {analyzer.current_ttm * 365.25:.1f} days)")
+    
+    # Show debug info about filtered expiries
+    if filtered_out_expiries:
+        with st.expander("🔍 Debug: Filtered Out Expiries"):
+            st.write("The following expiries were excluded from the compass (DTE ≤ 1 day):")
+            for expiry in filtered_out_expiries:
+                st.write(f"- {expiry}")
     if term_structure_data:
         term_structure_df = pd.DataFrame(term_structure_data).sort_values("ttm_years").reset_index(drop=True)
         plot_enhanced_compass(term_structure_df)
