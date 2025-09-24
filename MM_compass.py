@@ -346,6 +346,41 @@ def calculate_ivr(current_iv: float, past_iv_series: List[float]) -> Optional[fl
     min_iv = min(past_iv_series); max_iv = max(past_iv_series)
     return (current_iv - min_iv) / (max_iv - min_iv) if max_iv > min_iv else 0.0
 
+def score_cash_secured_put_candidate(option_data: pd.Series, current_spot_price: float, rsi_24_hour: float, rsi_14_hour: float, weights: Optional[Dict[str, float]] = None) -> float:
+    """Score cash-secured put candidates based on premium, delta, and theta."""
+    required_cols = ['mark_price', 'strike', 'delta_bs', 'iv_api', 'T_years', 'theta_bs_daily_usd']
+    if not all(col in option_data.index and pd.notna(option_data[col]) for col in required_cols) or current_spot_price <= 0: return -float('inf')
+    if weights is None: weights = {'premium_pct_spot': 0.40, 'delta_target_proximity': 0.30, 'theta_benefit_daily_usd': 0.20}
+    premium = option_data['mark_price']; strike = option_data['strike']
+    if strike >= current_spot_price or option_data['option_type'].upper() != 'P' or premium <= 0: return -float('inf')
+    premium_pct_spot = (premium / current_spot_price) * 100
+    rsi_adjustment = 1.0
+    if max(rsi_24_hour, rsi_14_hour) > 65.0: rsi_adjustment = 1.15  # Higher premium when bullish
+    elif min(rsi_24_hour, rsi_14_hour) < 35.0: rsi_adjustment = 0.85  # Lower premium when bearish
+    score = weights.get('premium_pct_spot', 0) * premium_pct_spot * rsi_adjustment
+    
+    # Bonus for options with premium around 1% of spot price (0.8% to 1.2%)
+    if 0.8 <= premium_pct_spot <= 1.2:
+        score += weights.get('premium_pct_spot', 0) * 20  # 20 point bonus for ideal premium range
+    
+    delta = abs(option_data['delta_bs']); target_delta_min = 0.20; target_delta_max = 0.80  # Use absolute value for puts
+    if target_delta_min <= delta <= target_delta_max:
+        # Give higher scores to lower deltas (further OTM puts)
+        if delta < 0.30:
+            # Bonus for low delta options (further OTM)
+            delta_bonus = (0.30 - delta) / 0.30 * 50  # Up to 50 point bonus
+            score += weights.get('delta_target_proximity', 0) * (100 + delta_bonus)
+        else:
+            # Standard scoring for higher delta options
+            ideal_delta = (target_delta_min + target_delta_max) / 2
+            score += weights.get('delta_target_proximity', 0) * max(0, (1 - abs(delta - ideal_delta) / (ideal_delta - target_delta_min))) * 100
+    else: return -float('inf')
+    
+    theta_daily_val = option_data['theta_bs_daily_usd']
+    if theta_daily_val < 0: score += weights.get('theta_benefit_daily_usd', 0) * (-theta_daily_val) * 100
+    else: return -float('inf')
+    return score
+
 def score_covered_call_candidate(option_data: pd.Series, current_spot_price: float, rsi_24_hour: float, rsi_14_hour: float, weights: Optional[Dict[str, float]] = None) -> float:
     required_cols = ['mark_price', 'strike', 'delta_bs', 'iv_api', 'T_years', 'theta_bs_daily_usd']
     if not all(col in option_data.index and pd.notna(option_data[col]) for col in required_cols) or current_spot_price <= 0: return -float('inf')
@@ -1278,5 +1313,86 @@ IV Rank (vs 30d): {f'{iv_rank:.2%}' if iv_rank is not None else 'Not calculable'
                     st.dataframe(styled_table)
                 else: st.warning("No covered call candidates met the scoring criteria.")
             else: st.warning(f"No OTM calls found to analyze for covered calls on {COIN}.")
+            
+            # Add Cash-Secured Put Candidates Analysis
+            if not all_options_df.empty:
+                put_candidates = all_options_df[(all_options_df['option_type'] == 'P') & (all_options_df['strike'] < current_spot_price)].copy()
+                if not put_candidates.empty:
+                    put_candidates['score'] = put_candidates.apply(score_cash_secured_put_candidate, axis=1, current_spot_price=current_spot_price, rsi_24_hour=latest_rsi_24h, rsi_14_hour=latest_rsi_14h)
+                    top_puts = put_candidates.sort_values('score', ascending=False).head(CC_FINDER_TOP_N_OPTIONS)
+                    if not top_puts.empty:
+                        st.markdown("**Top Cash-Secured Put Candidates**")
+                        st.caption("""
+                        💡 **Cash-Secured Put Strategy**: Sell puts at strikes below current price to collect premium and potentially buy at lower cost.
+                        
+                        **Highlighting Guide**: 
+                        - 🟢 **Bright Green**: Delta < 0.30 AND premium ~1% of spot price (ideal candidates)
+                        - 🟢 **Light Green**: Delta < 0.30 only (safer strikes)
+                        - 🔵 **Light Blue**: Premium ~1% of spot price only (good premium)
+                        
+                        **Scoring**: Delta < 0.30 options receive bonus points for better risk/reward.
+                        """)
+                        
+                        prem_col_name_puts = f'Prem({COIN})'
+                        theta_col_name_puts = 'Theta(USD)'
+                        top_puts['DTE'] = top_puts['T_years'] * 365
+                        top_puts[prem_col_name_puts] = top_puts['mark_price']
+                        top_puts[theta_col_name_puts] = top_puts['theta_bs_daily_usd']
+                        top_puts['P(ITM)'] = abs(top_puts['delta_bs'])  # Use absolute value for puts
+                        top_puts['AnnYield%'] = (top_puts[prem_col_name_puts] / 1.0) * (365 / top_puts['DTE']) * 100
+                        top_puts['Discount%'] = (current_spot_price - top_puts['strike']) / current_spot_price * 100  # How much below spot
+                        
+                        display_cols_puts = ['instrument_name', 'strike', 'DTE', prem_col_name_puts, 'iv_api', 'delta_bs', theta_col_name_puts, 'P(ITM)', 'AnnYield%', 'Discount%', 'open_interest', 'score']
+                        display_df_puts = top_puts[display_cols_puts]
+                        
+                        # Fix IV display for puts
+                        display_df_puts_iv_fixed = display_df_puts.copy()
+                        if 'iv_api' in display_df_puts_iv_fixed.columns:
+                            display_df_puts_iv_fixed['iv_api'] = display_df_puts_iv_fixed['iv_api'].apply(
+                                lambda x: x / 100.0 if x > 1.0 else x
+                            )
+                        
+                        format_dict_puts = {
+                            'strike': '{:,.0f}', 'DTE': '{:.1f}', prem_col_name_puts: '{:.6f}', 
+                            'iv_api': '{:.1%}', 'delta_bs': '{:.3f}', theta_col_name_puts: '{:,.2f}', 
+                            'P(ITM)': '{:.3f}', 'AnnYield%': '{:,.2f}', 'Discount%': '{:.2f}', 
+                            'open_interest': '{:.0f}', 'score': '{:,.2f}'
+                        }
+                        
+                        # Handle NaN values and create highlighting for puts
+                        styled_df_puts = display_df_puts_iv_fixed.copy()
+                        styled_df_puts['score'] = styled_df_puts['score'].fillna(0)
+                        
+                        def highlight_preferred_puts(row):
+                            """Highlight rows with delta < 0.30 or premium ~1% of spot price"""
+                            styles = [''] * len(row)
+                            
+                            # Check if premium is approximately 1% of spot price (0.8% to 1.2%)
+                            premium_pct = (row[prem_col_name_puts] / current_spot_price) * 100
+                            is_1pct_premium = 0.8 <= premium_pct <= 1.2
+                            
+                            # Check if low delta (use absolute value for puts)
+                            is_low_delta = abs(row['delta_bs']) < 0.30
+                            
+                            if is_low_delta and is_1pct_premium:
+                                # Both conditions: bright green
+                                return ['background-color: #28a745'] * len(row)
+                            elif is_low_delta:
+                                # Low delta only: light green
+                                return ['background-color: #d4edda'] * len(row)
+                            elif is_1pct_premium:
+                                # 1% premium only: light blue
+                                return ['background-color: #cce7ff'] * len(row)
+                            
+                            return styles
+                        
+                        styled_table_puts = (styled_df_puts.style
+                                           .format(format_dict_puts)
+                                           .background_gradient(subset=['score'], cmap='Greens')
+                                           .apply(highlight_preferred_puts, axis=1))
+                        
+                        st.dataframe(styled_table_puts)
+                    else: st.warning("No cash-secured put candidates met the scoring criteria.")
+                else: st.warning(f"No OTM puts found to analyze for cash-secured puts on {COIN}.")
 
     logging.info("--- Script Finished ---")
